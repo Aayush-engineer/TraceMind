@@ -14,6 +14,7 @@ from ..core.eval_engine       import run_eval_parallel
 from ..core.regression_detector import RegressionDetector
 from ..core.auth import get_current_project
 from ..core.limiter import limiter
+from ..core.url_safety import validate_outbound_url, UnsafeURL
 from fastapi import Request
 from ..db.models import Project
 
@@ -43,6 +44,13 @@ async def start_eval_run(
     from sqlalchemy import select
     from ..db.models import Dataset, DatasetExample, EvalRun
     from datetime import datetime
+
+    if req.webhook_url:
+        try:
+            validate_outbound_url(req.webhook_url)
+        except UnsafeURL as exc:
+            raise HTTPException(400, f"Invalid webhook_url: {exc}")
+    req.max_concurrent = max(1, min(req.max_concurrent, 10))
 
     result = await db.execute(
         select(Dataset).where(
@@ -113,14 +121,19 @@ async def _execute_eval_run(run_id: str, examples: list, req: RunEvalRequest):
 
         if req.webhook_url:
             import httpx
-            async def system_fn(input_text: str) -> str:
-                async with httpx.AsyncClient() as hc:
-                    r = await hc.post(
-                        req.webhook_url,
-                        json={"input": input_text},
-                        timeout=30.0
-                    )
-                    return r.json().get("output", str(r.text))
+            # run_case() calls system_fn in a worker thread, so this must be a
+            # plain (sync) function; an `async def` here would hand the judge
+            # a coroutine object instead of the agent's answer.
+            def system_fn(input_text: str) -> str:
+                r = httpx.post(req.webhook_url, json={"input": input_text}, timeout=30.0)
+                r.raise_for_status()
+                try:
+                    body = r.json()
+                    if isinstance(body, dict):
+                        return str(body.get("output", r.text))
+                except ValueError:
+                    pass
+                return r.text
         else:
             def system_fn(input_text: str) -> str:
                 return chat(
@@ -165,6 +178,7 @@ async def _execute_eval_run(run_id: str, examples: list, req: RunEvalRequest):
     except Exception as e:
         import logging
         logging.getLogger(__name__).exception(f"Eval run {run_id} failed")
+        db.rollback()
         run = db.query(EvalRun).filter_by(id=run_id).first()
         if run:
             run.status = "failed"
@@ -201,8 +215,8 @@ async def get_eval_run(run_id: str, project: Project = Depends(get_current_proje
         "pass_rate":            run.pass_rate,
         "avg_score":            run.avg_score,
         "pass_rate_display":    f"{run.pass_rate:.0%}" if run.pass_rate is not None else "0%",
-        "pass_rate_ci_95":      [0, 1],
-        "avg_score_ci_95":      [0, 10],
+        "pass_rate_ci_95":      None,   # not stored per run; never report a fake interval
+        "avg_score_ci_95":      None,
         "factual_errors":       0,
         "dimension_scores":     {},
         "task_metrics":         {},

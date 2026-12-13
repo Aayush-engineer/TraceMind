@@ -1,10 +1,13 @@
+import os
 import secrets
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from pydantic import BaseModel
 from typing import Optional
 from ..core.auth import get_current_project
+from ..core.limiter import limiter
+from ..core.url_safety import validate_outbound_url, UnsafeURL
 
 from ..db.database import get_db
 from ..db.models import Project
@@ -17,8 +20,13 @@ class CreateProjectRequest(BaseModel):
     description: Optional[str] = ""
 
 
+class WebhookRequest(BaseModel):
+    webhook_url: Optional[str] = None   # null/"" clears it
+
+
 @router.post("", status_code=201)
-async def create_project(req: CreateProjectRequest, db: AsyncSession = Depends(get_db)):
+@limiter.limit(lambda: os.getenv("PROJECT_CREATE_LIMIT", "10/hour"))
+async def create_project(request: Request, req: CreateProjectRequest, db: AsyncSession = Depends(get_db)):
     existing = await db.execute(select(Project).where(Project.name == req.name))
     if existing.scalar_one_or_none():
         raise HTTPException(400, f"Project '{req.name}' already exists")
@@ -85,3 +93,24 @@ async def delete_project(
 
     await db.delete(project)
     await db.commit()
+
+
+@router.put("/{project_id}/webhook")
+async def set_alert_webhook(
+    project_id: str,
+    body:       WebhookRequest,
+    project:    Project = Depends(get_current_project),
+    db:         AsyncSession = Depends(get_db),
+):
+    """Where regression alerts are delivered (Slack incoming webhook or any HTTP endpoint)."""
+    if project_id != project.id:
+        raise HTTPException(404, "Project not found")
+    url = (body.webhook_url or "").strip()
+    if url:
+        try:
+            validate_outbound_url(url)
+        except UnsafeURL as exc:
+            raise HTTPException(400, f"Invalid webhook_url: {exc}")
+    project.webhook_url = url or None
+    await db.commit()
+    return {"project_id": project.id, "webhook_url_set": bool(url)}

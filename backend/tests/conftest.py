@@ -12,6 +12,7 @@ _TEST_DB_PATH = Path(_TEST_DB_DIR) / f"test_{uuid.uuid4().hex[:8]}.db"
 os.environ["DATABASE_URL"] = f"sqlite:///{_TEST_DB_PATH}"
 os.environ.setdefault("SECRET_KEY", "test-secret-key-not-for-production")
 os.environ.setdefault("ENVIRONMENT", "test")
+os.environ.setdefault("PROJECT_CREATE_LIMIT", "10000/hour")
 os.environ.setdefault("GROQ_API_KEY", "gsk_test_placeholder_not_real")
 
 # repo layout: this file lives at <repo_root>/backend/tests/conftest.py

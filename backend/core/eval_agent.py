@@ -8,7 +8,7 @@ import chromadb
 from ..db.database import get_sync_db
 from ..db.models   import (Dataset, DatasetExample, Span,
                             Project, Alert, AgentEpisode)
-from .llm import chat, embed
+from .llm import chat, embed, MODEL_MAP
 
 logger = logging.getLogger(__name__)
 
@@ -125,7 +125,7 @@ async def execute_tool(name: str, inputs: dict, project_id: str) -> dict:
     elif name == "analyze_failure_pattern":
         return await _analyze_failure_pattern(inputs)
     elif name == "send_alert":
-        return await _send_alert(inputs)
+        return await _send_alert(inputs, project_id)
     return {"error": f"Unknown tool: {name}"}
 
 
@@ -280,19 +280,9 @@ async def _search_similar_failures(inputs: dict, project_id: str = "") -> dict:
             where            = {"project_id": project_id},   # ← scoped
             include          = ["documents", "metadatas", "distances"]
         )
-        # Fall back to global if project has no past failures yet
-        if not results["documents"] or not results["documents"][0]:
-            results = failure_collection.query(
-                query_embeddings = [query_embedding],
-                n_results        = min(limit, count),
-                include          = ["documents", "metadatas", "distances"]
-            )
     except Exception:
-        results = failure_collection.query(
-            query_embeddings = [query_embedding],
-            n_results        = min(limit, count),
-            include          = ["documents", "metadatas", "distances"]
-        )
+        logger.exception("search_similar_failures query failed")
+        return {"found": 0, "message": "Failure search is temporarily unavailable."}
 
     similar = []
     if results["documents"] and results["documents"][0]:
@@ -389,7 +379,7 @@ Generate {inputs.get('count', 5)} test cases as a JSON array:
             db = get_sync_db()
             try:
                 dataset = db.query(Dataset).filter_by(
-                    name=inputs["add_to_dataset"]
+                    name=inputs["add_to_dataset"], project_id=project_id,
                 ).first()
                 if dataset:
                     for case in cases:
@@ -423,7 +413,7 @@ async def _fetch_recent_traces(inputs: dict, project_id: str = "") -> dict:
         since = time.time() - inputs.get("hours", 24) * 3600
         limit = inputs.get("limit", 20)
         min_s = inputs.get("min_score", 6.0)
-        pid   = inputs.get("project_id") or project_id
+        pid   = project_id or inputs.get("project_id")
         try:
             spans = db.query(Span).filter(
                 Span.project_id  == pid,
@@ -541,8 +531,10 @@ Return ONLY this JSON (no markdown):
     return analysis
 
 
-async def _send_alert(inputs: dict) -> dict:
+async def _send_alert(inputs: dict, project_id: str = "") -> dict:
     import httpx
+    # never let the LLM pick another tenant's project id
+    inputs = {**inputs, "project_id": project_id or inputs.get("project_id", "")}
     loop     = asyncio.get_running_loop()
     alert_id = str(uuid.uuid4())[:12]
 
@@ -710,7 +702,7 @@ Be specific. Always generate new test cases for any failure pattern found."""
             response = await loop.run_in_executor(
                 None,
                 lambda: client.messages.create(
-                    model      = "claude-haiku-4-5-20251001",
+                    model      = MODEL_MAP["anthropic"]["fast"],
                     max_tokens = 1500,
                     system     = self.SYSTEM_PROMPT,
                     tools      = EVAL_AGENT_TOOLS,   
@@ -789,7 +781,7 @@ Be specific. Always generate new test cases for any failure pattern found."""
             final_response = await loop.run_in_executor(
                 None,
                 lambda: client.messages.create(
-                    model      = "claude-haiku-4-5-20251001",
+                    model      = MODEL_MAP["anthropic"]["fast"],
                     max_tokens = 800,
                     system     = self.SYSTEM_PROMPT,
                     messages   = messages,
@@ -847,7 +839,7 @@ Be specific. Always generate new test cases for any failure pattern found."""
             response = await loop.run_in_executor(
                 None,
                 lambda: client.chat.completions.create(
-                    model       = "gpt-4o-mini",
+                    model       = MODEL_MAP["openai"]["fast"],
                     messages    = messages,
                     tools       = openai_tools,
                     tool_choice = "auto",

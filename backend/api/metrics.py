@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, and_
+from sqlalchemy import select, func, and_, case
 from typing import Optional
 import time
 from datetime import datetime, timedelta
@@ -22,18 +22,19 @@ async def get_summary(project_id: str, project: Project = Depends(get_current_pr
     if not proj.scalar_one_or_none():
         raise HTTPException(404, "Project not found")
 
-    # Try last 24h first; fall back to all-time if empty
+    # Try last 24h first; widen to 30 days, then all-time, if there is no data.
+    # Spans scored -1 (judge failed) are excluded from every figure.
     for window in [86400, 86400 * 30, None]:
         where_clauses = [Span.project_id == project_id, Span.judge_score >= 0]
         if window is not None:
-            since = time.time() - window
-            where_clauses.append(Span.timestamp >= since)
+            where_clauses.append(Span.timestamp >= time.time() - window)
 
         stats = await db.execute(
             select(
                 func.count(Span.id).label("total_calls"),
                 func.avg(Span.judge_score).label("avg_score"),
                 func.sum(Span.cost_usd).label("total_cost"),
+                func.sum(case((Span.judge_score >= 7.0, 1), else_=0)).label("passed"),
             ).where(and_(*where_clauses))
         )
         row = stats.one()
@@ -43,20 +44,7 @@ async def get_summary(project_id: str, project: Project = Depends(get_current_pr
     total_calls = row.total_calls or 0
     avg_score   = round(float(row.avg_score  or 0), 2)
     total_cost  = round(float(row.total_cost or 0), 4)
-
-    if total_calls > 0:
-        passed = await db.execute(
-            select(func.count(Span.id)).where(
-                and_(
-                    Span.project_id  == project_id,
-                    Span.judge_score >= 7.0
-                )
-            )
-        )
-        passed_count = passed.scalar() or 0
-        pass_rate = round(passed_count / total_calls, 3)
-    else:
-        pass_rate = 0.0
+    pass_rate   = round((row.passed or 0) / total_calls, 3) if total_calls else 0.0
 
     cost_summary = await get_cost_summary(db, project_id, days=1)
 
@@ -74,57 +62,39 @@ async def get_summary(project_id: str, project: Project = Depends(get_current_pr
 async def get_metrics(project_id: str, hours: int = 24, project: Project = Depends(get_current_project), db: AsyncSession = Depends(get_db)):
     if project_id != project.id:
         raise HTTPException(404, "Project not found")
-    now   = datetime.utcnow()
-    since = now - timedelta(hours=hours)
+    hours = max(1, min(hours, 24 * 14))   # unbounded values used to fan out into thousands of queries
+
+    now        = datetime.utcnow()
+    since      = now - timedelta(hours=hours)
+    since_ts   = since.timestamp()
+    bucket     = func.floor((Span.timestamp - since_ts) / 3600.0)
+    scored     = Span.judge_score >= 0
+
+    rows = (await db.execute(
+        select(
+            bucket.label("b"),
+            func.count(Span.id).label("call_count"),
+            func.avg(case((scored, Span.judge_score))).label("avg_score"),
+            func.sum(case((Span.judge_score >= 7.0, 1), else_=0)).label("passed"),
+            func.sum(case((scored, 1), else_=0)).label("n_scored"),
+        ).where(and_(
+            Span.project_id == project_id,
+            Span.timestamp  >= since_ts,
+        )).group_by(bucket)
+    )).all()
+    by_bucket = {int(r.b): r for r in rows if r.b is not None}
 
     points = []
     for i in range(hours):
+        r = by_bucket.get(i)
         hour_start = since + timedelta(hours=i)
-        hour_end   = since + timedelta(hours=i + 1)
-        ts_start   = hour_start.timestamp()
-        ts_end     = hour_end.timestamp()
-
-        result = await db.execute(
-            select(
-                func.avg(Span.judge_score).label("avg_score"),
-                func.count(Span.id).label("call_count"),
-            ).where(and_(
-                Span.project_id == project_id,
-                Span.timestamp  >= ts_start,
-                Span.timestamp  <  ts_end,
-            ))
-        )
-        row = result.one()
-        passed_result = await db.execute(
-            select(func.count(Span.id)).where(and_(
-                Span.project_id  == project_id,
-                Span.timestamp   >= ts_start,
-                Span.timestamp   <  ts_end,
-                Span.judge_score >= 7.0
-            ))
-        )
-        passed     = passed_result.scalar() or 0
-        call_count = row.call_count or 0
-        pass_rate  = round(passed / call_count, 3) if call_count > 0 else 0
-
+        n_scored   = int(r.n_scored or 0) if r else 0
         points.append({
-            "hour":       hour_start.strftime("%H:%M"),
-            "avg_score":  round(float(row.avg_score or 0), 2),
-            "pass_rate":  pass_rate,
-            "call_count": call_count,
+            "hour":       hour_start.strftime("%H:%M") if hours <= 48 else hour_start.strftime("%m-%d %H:%M"),
+            "avg_score":  round(float(r.avg_score or 0), 2) if r else 0,
+            "pass_rate":  round((r.passed or 0) / n_scored, 3) if n_scored else 0,
+            "call_count": int(r.call_count or 0) if r else 0,
         })
-
-    if all(p["call_count"] == 0 for p in points):
-        fallback = await db.execute(
-            select(
-                func.avg(Span.judge_score).label("avg_score"),
-                func.count(Span.id).label("call_count"),
-            ).where(Span.project_id == project_id)
-        )
-        fb = fallback.one()
-        if (fb.call_count or 0) > 0:
-            points[-1]["avg_score"]  = round(float(fb.avg_score or 0), 2)
-            points[-1]["call_count"] = fb.call_count
 
     return {"points": points, "hours": hours}
 
@@ -143,7 +113,7 @@ async def get_eval_history(
         select(EvalRun)
         .where(EvalRun.project_id == project_id)
         .order_by(EvalRun.created_at.desc())
-        .limit(limit)
+        .limit(max(1, min(limit, 100)))
     )
     runs = result.scalars().all()
 

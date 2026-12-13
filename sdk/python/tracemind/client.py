@@ -749,22 +749,42 @@ class TraceMind:
                     name   = f"tm-alert-{str(span.get('name', ''))[:10]}",
                 ).start()
 
+    MAX_BUFFERED_SPANS = 5000   # hard cap so a long outage can't grow memory without bound
+
     def _flush_unsafe(self):
         if not self._buffer:
             return
-        batch        = self._buffer.copy()
-        self._buffer = []
+        batch        = self._buffer[:500]          # server accepts at most 500 per request
+        self._buffer = self._buffer[500:]
 
         try:
-            self._http.post(
+            resp = self._http.post(
                 "/api/traces/batch",
                 json    = {"spans": batch},
                 timeout = 10,
             )
-            logger.debug(f"Flushed {len(batch)} spans")
         except Exception as exc:
-            # NEVER raise — observability must never crash the app
-            logger.debug(f"Flush failed (non-fatal): {exc}")
+            # Network trouble: keep the spans and retry on the next flush.
+            logger.debug(f"Flush failed (will retry): {exc}")
+            self._requeue(batch)
+            return
+
+        if resp.status_code < 300:
+            logger.debug(f"Flushed {len(batch)} spans")
+        elif resp.status_code in (408, 429) or resp.status_code >= 500:
+            logger.debug(f"Flush got {resp.status_code} (will retry)")
+            self._requeue(batch)
+        else:
+            # 401/403/404/422: retrying can't help. Tell the developer once, loudly,
+            # instead of silently losing every span (the old behaviour).
+            if not getattr(self, "_warned_rejected", False):
+                self._warned_rejected = True
+                logger.warning(
+                    "TraceMind rejected spans (HTTP %s): %s - check api_key and project name. "
+                    "Dropping %d spans.", resp.status_code, resp.text[:200], len(batch))
+
+    def _requeue(self, batch: list) -> None:
+        self._buffer = (batch + self._buffer)[-self.MAX_BUFFERED_SPANS:]
 
     def _flush_loop(self, interval: float):
         while not self._shutdown.wait(timeout=interval):
@@ -804,7 +824,7 @@ class TraceMind:
         return f"TraceMind(project={self.project!r}, url={self.base_url!r})"
 
     def trace_stream(self, name: str = None, tags: list[str] = None):
-        return StreamSpanContext(self, name or "streaming_llm", tags or [])
+        return TraceMind.StreamSpanContext(self, name or "streaming_llm", tags or [])
 
     class StreamSpanContext:
         def __init__(self, client: "TraceMind", name: str, tags: list):
@@ -820,7 +840,7 @@ class TraceMind:
             self._input:       str = ""
             self._metadata:    dict = {}
         
-        def __enter__(self) -> "StreamSpanContext":
+        def __enter__(self) -> "TraceMind.StreamSpanContext":
             self._t0 = time.time()
             return self
         
