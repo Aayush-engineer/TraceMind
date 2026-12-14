@@ -9,16 +9,16 @@ logger = logging.getLogger(__name__)
 
 MODEL_MAP: dict[str, dict[str, str]] = {
     "groq": {
-        "fast":  os.getenv("GROQ_FAST_MODEL",  "llama-3.1-8b-instant"),
-        "smart": os.getenv("GROQ_SMART_MODEL", "llama-3.3-70b-versatile"),
+        "fast":  os.getenv("GROQ_FAST_MODEL",  "openai/gpt-oss-20b"),
+        "smart": os.getenv("GROQ_SMART_MODEL", "openai/gpt-oss-120b"),
     },
     "openai": {
         "fast":  os.getenv("OPENAI_FAST_MODEL",  "gpt-4o-mini"),
         "smart": os.getenv("OPENAI_SMART_MODEL", "gpt-4o"),
     },
     "anthropic": {
-        "fast":  os.getenv("ANTHROPIC_FAST_MODEL",  "claude-haiku-4-5-20251001"),
-        "smart": os.getenv("ANTHROPIC_SMART_MODEL", "claude-sonnet-4-6"),
+        "fast":  os.getenv("ANTHROPIC_FAST_MODEL",  "claude-haiku-5-5"),
+        "smart": os.getenv("ANTHROPIC_SMART_MODEL", "claude-sonnet-5-5"),
     },
 }
 
@@ -91,6 +91,11 @@ class _GroqProvider(_Provider):
         client = self._get_client(state.key)
         model_name = MODEL_MAP["groq"].get(model, model)
         all_msgs = ([{"role": "system", "content": system}] + messages) if system else messages
+        # gpt-oss is a reasoning model: hidden reasoning tokens count against
+        # max_tokens, so a small cap (e.g. 5 for "reply with a number") would
+        # return an empty answer. Give it headroom.
+        if "gpt-oss" in model_name:
+            max_tokens += 1024
         kwargs: dict = {"model": model_name, "messages": all_msgs, "max_tokens": max_tokens}
         if json_mode:
             kwargs["response_format"] = {"type": "json_object"}

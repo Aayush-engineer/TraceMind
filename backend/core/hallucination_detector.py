@@ -279,6 +279,45 @@ Return a JSON object with a "claims" array:
         if score >= self.RISK_THRESHOLDS["medium"]:   return "medium"
         return "low"
 
+    async def consistency_check(
+        self,
+        question:    str,
+        response_fn,
+        n_variants:  int = 3,
+    ) -> dict:
+        """Ask the same question several times; contradicting answers signal likely hallucination."""
+        from .llm import chat
+        loop = asyncio.get_running_loop()
+        n_variants = max(2, min(int(n_variants), 5))
+
+        answers = await asyncio.gather(*[
+            loop.run_in_executor(None, response_fn, question) for _ in range(n_variants)
+        ], return_exceptions=True)
+        answers = [a for a in answers if isinstance(a, str) and a.strip()]
+        if len(answers) < 2:
+            return {"consistent": None, "answers": answers,
+                    "reason": "Not enough successful answers to compare"}
+
+        numbered = "\n\n".join(f"Answer {i+1}: {a[:600]}" for i, a in enumerate(answers))
+        prompt = (f"Question: {question[:300]}\n\n{numbered}\n\n"
+                  'Do these answers contradict each other on any fact? Return ONLY JSON: '
+                  '{"consistent": true|false, "contradictions": ["..."]}')
+        raw = await loop.run_in_executor(None, lambda: chat(
+            messages=[{"role": "user", "content": prompt}],
+            system="You compare answers for factual consistency. Return ONLY valid JSON.",
+            model="smart", max_tokens=400,
+        ))
+        try:
+            verdict = json.loads(raw.replace("```json", "").replace("```", "").strip())
+        except json.JSONDecodeError:
+            verdict = {"consistent": None, "contradictions": []}
+        return {
+            "consistent":     verdict.get("consistent"),
+            "contradictions": verdict.get("contradictions", []),
+            "answers":        [a[:300] for a in answers],
+            "n_variants":     len(answers),
+        }
+
     async def batch_analyze(
         self,
         items:          list[dict],

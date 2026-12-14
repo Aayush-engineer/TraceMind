@@ -103,10 +103,10 @@ If the server restarts mid-eval or mid-agent-run, the run doesn't hang forever �
 
 ```bash
 git clone https://github.com/Aayush-engineer/TraceMind
-cd tracemind
+cd TraceMind
 cp .env.example .env
 # Add GROQ_API_KEY to .env (free at console.groq.com)
-docker-compose up
+docker compose up --build
 ```
 
 Open **http://localhost:3000**
@@ -117,13 +117,12 @@ Open **http://localhost:3000**
 
 ```bash
 # Backend
-cd tracemind/backend
+cd TraceMind
 python -m venv .venv
 source .venv/bin/activate    # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-cp ../.env.example ../.env   # add GROQ_API_KEY
+pip install -r backend/requirements.txt
+cp .env.example .env         # add GROQ_API_KEY (or ANTHROPIC/OPENAI key)
 
-cd ..
 uvicorn backend.main:app --reload --port 8000
 
 # Frontend (new terminal)
@@ -136,13 +135,26 @@ Open **http://localhost:3000** · API docs: **http://localhost:8000/docs**
 ### Create your first project
 
 ```bash
-curl -X POST https://tracemind.onrender.com/api/projects \
+curl -X POST http://localhost:8000/api/projects \
   -H "Content-Type: application/json" \
   -d '{"name": "my-agent", "description": "My first project"}'
 
 # Response includes api_key — save it, shown only once
 # {"id": "abc123", "api_key": "ef_live_..."}
 ```
+
+### Get alerted (Slack or any HTTP endpoint)
+
+```bash
+curl -X PUT http://localhost:8000/api/projects/<project_id>/webhook \
+  -H "Authorization: Bearer ef_live_..." -H "Content-Type: application/json" \
+  -d '{"webhook_url": "https://hooks.slack.com/services/XXX/YYY/ZZZ"}'
+```
+
+When quality, error rate or latency regresses, an alert is stored and delivered
+to that URL (retried with backoff). Each alert type fires at most once per
+6 hours until you resolve it. Webhook URLs pointing at private/internal
+addresses are rejected unless `ALLOW_PRIVATE_WEBHOOKS=true`.
 
 ---
 
@@ -357,7 +369,7 @@ Background worker tick (every 30s)
 ## Architecture Decisions
 
 **Why Groq instead of OpenAI as the default judge?**
-Groq's free tier (Llama 3.1 8B) handles ~6,000 tokens/minute at zero cost.
+Groq's free tier handles ~6,000 tokens/minute at zero cost.
 OpenAI's cheapest judge (GPT-4o-mini) costs ~$0.15/1M tokens — enough to
 run 40,000 eval cases/day free vs $6/day paid. For an open-source tool the
 primary audience is individual developers who need $0 infrastructure.
@@ -400,7 +412,7 @@ trade for a self-hosted, $0-infrastructure tool.
 
 | Decision | Choice | Why |
 |----------|--------|-----|
-| LLM provider | Groq (Llama 3.1/3.3), fallback chain to OpenAI/Anthropic | Free tier, <500ms, circuit-breaker fallback |
+| LLM provider | Groq (gpt-oss), fallback chain to OpenAI/Anthropic | Free tier, <500ms, circuit-breaker fallback |
 | Embeddings | sentence-transformers, local, offline | Zero cost, works offline, no API key |
 | Eval concurrency | asyncio.Semaphore(3) | 100 cases in 30s vs 8min sequential |
 | Agent memory | ChromaDB semantic search | Past failures searchable by meaning |
@@ -533,6 +545,7 @@ POST /api/admin/retention/run       Trigger retention cleanup for your project
 
 ### Projects
 ```
+PUT  /api/projects/{id}/webhook      Set where regression alerts are delivered
 POST /api/projects                  Create project + get API key (public)
 GET  /api/projects                  List your project
 GET  /api/projects/{id}             Get project details
@@ -547,7 +560,9 @@ Full interactive docs: `https://tracemind.onrender.com/docs`
 
 ```bash
 # .env
-GROQ_API_KEY=gsk_...           # Required — free at console.groq.com
+GROQ_API_KEY=gsk_...           # Or ANTHROPIC_API_KEY / OPENAI_API_KEY — at least one
+GROQ_FAST_MODEL=openai/gpt-oss-20b    # Groq retired the Llama 3.x defaults on 2026-08-16
+GROQ_SMART_MODEL=openai/gpt-oss-120b
 SECRET_KEY=random_string       # Required — any random string
 DATABASE_URL=                  # Optional — blank = SQLite (local dev)
 POSTGRES_PASSWORD=tracemind    # Optional — docker-compose only
@@ -563,7 +578,7 @@ POSTGRES_PASSWORD=tracemind    # Optional — docker-compose only
 | Database | SQLite (dev) / PostgreSQL (prod) |
 | Migrations | Alembic |
 | Vector DB | ChromaDB (local) |
-| LLM | Groq — Llama 3.1 8B + 3.3 70B, with Anthropic/OpenAI fallback |
+| LLM | Groq (gpt-oss 20B/120B by default), with Anthropic/OpenAI fallback |
 | Embeddings | sentence-transformers (local, offline) |
 | Rate limiting | slowapi |
 | Frontend | React 18 + Vite + TypeScript |
@@ -678,12 +693,18 @@ All are fixed and covered by either automated tests or documented as known limit
 
 ---
 
+## Check everything with one command
+
+```bash
+bash scripts/doctor.sh   # tests, static checks, frontend build, compose config, leaked-secret scan
+```
+
 ## Running Tests
 
 ```bash
-cd tracemind/backend
-pip install -r requirements-dev.txt
-python -m pytest tests/ -v
+cd TraceMind
+pip install -r backend/requirements.txt -r backend/requirements-dev.txt
+python -m pytest backend/tests -v
 
 # Covers:
 # - Eval engine parallel execution + scoring correctness

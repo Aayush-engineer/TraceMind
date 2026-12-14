@@ -11,7 +11,8 @@ from ..db.models   import Span, Project
 from ..core.auth import get_current_project
 from ..core.limiter import limiter
 from fastapi import Request
-from ..core.cost_tracker import record_cost
+from ..core.cost_tracker import record_cost, estimate_cost
+from ..core.ws import manager
 
 
 router = APIRouter(dependencies=[Depends(get_current_project)])
@@ -39,42 +40,67 @@ class BatchSpanPayload(BaseModel):
     spans: List[SpanPayload]
 
 
+MAX_BATCH_SPANS = 500
+
+
 @router.post("/batch", status_code=202)
 @limiter.limit("300/minute")
 async def ingest_spans(
     request: Request,
     payload: BatchSpanPayload,
+    project: Project      = Depends(get_current_project),
     db:      AsyncSession = Depends(get_db)
 ):
     if not payload.spans:
         return {"accepted": 0}
+    if len(payload.spans) > MAX_BATCH_SPANS:
+        raise HTTPException(413, f"Batch too large: max {MAX_BATCH_SPANS} spans per request")
 
-    first_project_name = payload.spans[0].project
-    result  = await db.execute(
-        select(Project).where(Project.name == first_project_name)
-    )
-    project = result.scalar_one_or_none()
+    # The API key decides which project receives the data. A span naming a
+    # different project is rejected, never silently written somewhere else.
+    for span_data in payload.spans:
+        if span_data.project not in (project.name, project.id):
+            raise HTTPException(
+                403,
+                f"Span targets project '{span_data.project}' but this API key "
+                f"belongs to '{project.name}'"
+            )
 
-    if not project:
-        raise HTTPException(
-            404,
-            f"Project '{first_project_name}' not found. "
-            f"Create it first via POST /api/projects"
-        )
+    # SDK retries re-send spans; span_id is globally unique, so skip ones we
+    # already have instead of failing the whole batch on the unique constraint.
+    incoming_ids = [s.span_id for s in payload.spans]
+    existing = set((await db.execute(
+        select(Span.span_id).where(Span.span_id.in_(incoming_ids))
+    )).scalars().all())
 
     spans_to_insert = []
+    seen = set(existing)
     for span_data in payload.spans:
+        if span_data.span_id in seen:
+            continue
+        seen.add(span_data.span_id)
+
         manual_score = None
         if span_data.scores:
             scores = span_data.scores
-            if "overall" in scores:
-                manual_score = float(scores["overall"])
-            elif scores:
-                manual_score = round(
-                    sum(scores.values()) / len(scores), 2
-                )
+            try:
+                if "overall" in scores:
+                    manual_score = float(scores["overall"])
+                else:
+                    manual_score = round(sum(float(v) for v in scores.values()) / len(scores), 2)
+                manual_score = max(0.0, min(10.0, manual_score))
+            except (TypeError, ValueError):
+                manual_score = None
 
-        span = Span(
+        meta = span_data.metadata or {}
+        tokens_in  = int(meta.get("input_tokens")  or 0)
+        tokens_out = int(meta.get("output_tokens") or 0)
+        cost = 0.0
+        if tokens_in and meta.get("provider"):
+            cost = estimate_cost(str(meta["provider"]), str(meta.get("model", "unknown")),
+                                 tokens_in, tokens_out)
+
+        spans_to_insert.append(Span(
             span_id     = span_data.span_id,
             trace_id    = span_data.trace_id,
             project_id  = project.id,
@@ -83,41 +109,52 @@ async def ingest_spans(
             output      = span_data.output[:5000],
             error       = span_data.error[:500],
             duration_ms = span_data.duration_ms,
-            judge_score = manual_score,   
+            judge_score = manual_score,
             status      = span_data.status,
-            span_metadata = span_data.metadata or {},
+            span_metadata = meta,
+            tokens_in   = tokens_in,
+            tokens_out  = tokens_out,
+            cost_usd    = cost,
+            tool_calls_json = span_data.tool_calls or [],
             timestamp   = span_data.timestamp
-        )
-        spans_to_insert.append(span)
+        ))
 
     db.add_all(spans_to_insert)
 
-    # Record cost for spans that have token metadata — persisted to the
-    # CostRecord table via this same session, committed together with
-    # the spans below so both succeed or fail as one transaction.
-    for span_data in payload.spans:
-        meta = span_data.metadata or {}
-        if meta.get("input_tokens") and meta.get("provider"):
+    # Cost records are written in the same transaction as the spans.
+    for sp in spans_to_insert:
+        if sp.tokens_in and (sp.span_metadata or {}).get("provider"):
             await record_cost(
                 db, project.id,
-                provider      = str(meta.get("provider", "unknown")),
-                model         = str(meta.get("model",    "unknown")),
-                input_tokens  = int(meta.get("input_tokens",  0)),
-                output_tokens = int(meta.get("output_tokens", 0)),
-                span_name     = span_data.name,
+                provider      = str(sp.span_metadata.get("provider", "unknown")),
+                model         = str(sp.span_metadata.get("model",    "unknown")),
+                input_tokens  = sp.tokens_in,
+                output_tokens = sp.tokens_out,
+                span_name     = sp.name,
             )
 
     await db.commit()
 
-    logger.info(
-        f"Ingested {len(spans_to_insert)} spans "
-        f"for project '{first_project_name}'"
-    )
+    # Push to any open Live dashboards.
+    for sp in spans_to_insert[:50]:
+        await manager.broadcast(project.id, {
+            "type": "new_span",
+            "span": {
+                "id": sp.id, "span_id": sp.span_id, "trace_id": sp.trace_id,
+                "name": sp.name, "input": sp.input[:200], "output": sp.output[:200],
+                "score": sp.judge_score, "status": sp.status,
+                "duration_ms": sp.duration_ms, "timestamp": sp.timestamp,
+                "has_error": bool(sp.error),
+            },
+        })
+
+    logger.info("Ingested %d spans (%d duplicates skipped) for project '%s'",
+                len(spans_to_insert), len(payload.spans) - len(spans_to_insert), project.name)
 
     return {
         "accepted":  len(spans_to_insert),
-        "scored_now": 0,
-        "note": "Spans will be auto-scored within 10 seconds by background worker"
+        "duplicates": len(payload.spans) - len(spans_to_insert),
+        "note": "Spans without a manual score are auto-scored by the background worker"
     }
 
 
@@ -176,12 +213,16 @@ async def get_project_spans(
     if project_id != project.id:
         raise HTTPException(404, "Project not found")
 
+    limit  = max(1, min(limit, 200))
+    offset = max(0, offset)
     query = select(Span).where(Span.project_id == project.id)
 
     if min_score is not None:
-        query = query.where(Span.judge_score <= min_score)
+        # despite the name, returns spans scoring AT OR BELOW this value
+        # (used to find failures); unscored spans (NULL) are excluded.
+        query = query.where(Span.judge_score <= min_score, Span.judge_score >= 0)
 
-    query  = query.limit(limit).offset(offset)
+    query  = query.order_by(Span.timestamp.desc()).limit(limit).offset(offset)
     result = await db.execute(query)
     spans  = result.scalars().all()
 

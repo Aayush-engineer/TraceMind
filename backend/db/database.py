@@ -24,6 +24,9 @@ DATABASE_URL = _raw_url
 _is_sqlite   = DATABASE_URL.startswith("sqlite")
 
 def _make_sync_url(url: str) -> str:
+    # docker-compose supplies postgresql+asyncpg://...; the sync engine (worker,
+    # background tasks) needs the plain psycopg2 form or it fails to start.
+    url = url.replace("+asyncpg", "").replace("+aiosqlite", "")
     if url.startswith("postgres://"):
         return url.replace("postgres://", "postgresql://", 1)
     return url
@@ -46,6 +49,21 @@ def _make_async_url(url: str) -> str:
     if url.startswith("postgresql+asyncpg://"):
         return url
     return url
+
+def _needs_ssl(url: str) -> bool:
+    """Managed Postgres (Neon/Render/...) requires TLS; a local or compose-network
+    Postgres usually does not offer it. DB_SSL=require|disable overrides."""
+    from urllib.parse import urlparse
+    override = os.getenv("DB_SSL", "").lower()
+    if override in ("require", "true", "1"):
+        return True
+    if override in ("disable", "false", "0"):
+        return False
+    if "sslmode=disable" in url:
+        return False
+    host = (urlparse(url.replace("postgresql+asyncpg://", "postgresql://")).hostname or "")
+    return host not in ("", "localhost", "127.0.0.1", "::1", "db", "postgres")
+
 
 SYNC_DATABASE_URL  = _make_sync_url(DATABASE_URL)
 ASYNC_DATABASE_URL = _make_async_url(DATABASE_URL)
@@ -81,7 +99,7 @@ else:
         max_overflow=10,
         pool_recycle=300,
         echo=False,
-        connect_args={"ssl": "require"},
+        connect_args={"ssl": "require"} if _needs_ssl(DATABASE_URL) else {},
     )
 
 AsyncSessionLocal = async_sessionmaker(

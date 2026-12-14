@@ -22,9 +22,15 @@ class CreateAlertRequest(BaseModel):
 
 
 @router.post("", status_code=201)
-async def create_alert(req: CreateAlertRequest, db: AsyncSession = Depends(get_db)):
+async def create_alert(
+    req: CreateAlertRequest,
+    project: Project = Depends(get_current_project),
+    db: AsyncSession = Depends(get_db),
+):
+    if req.project_id not in (project.id, project.name):
+        raise HTTPException(403, "project_id does not match the authenticated project")
     alert = Alert(
-        project_id   = req.project_id,
+        project_id   = project.id,
         type         = req.type,
         severity     = req.severity,
         message      = req.message,

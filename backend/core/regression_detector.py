@@ -1,3 +1,4 @@
+import os
 import time
 from typing import Optional
 from dataclasses import dataclass
@@ -15,9 +16,9 @@ class Regression:
 class RegressionDetector:
 
     THRESHOLDS = {
-        "min_quality":      7.0,    
-        "quality_drop":     0.5,    
-        "max_error_rate":   0.03,   
+        "min_quality":      float(os.getenv("TRACEMIND_MIN_QUALITY",    "7.0")),
+        "quality_drop":     float(os.getenv("TRACEMIND_QUALITY_DROP",   "0.5")),
+        "max_error_rate":   float(os.getenv("TRACEMIND_MAX_ERROR_RATE", "0.03")),
         "error_spike":      2.0,    
         "max_latency_ms":   5000,
         "latency_spike":    2.0,    
@@ -30,8 +31,9 @@ class RegressionDetector:
         baseline_metrics: dict
     ) -> list[Regression]:
         regressions = []
+        recent_score = recent_metrics.get("avg_score")   # None = not enough scored spans
 
-        if recent_metrics["avg_score"] < self.THRESHOLDS["min_quality"]:
+        if recent_score is not None and recent_score < self.THRESHOLDS["min_quality"]:
             regressions.append(Regression(
                 type     = "quality_below_minimum",
                 severity = "high",
@@ -44,8 +46,8 @@ class RegressionDetector:
                            "Pull worst-scoring examples and diagnose."
             ))
 
-        if baseline_metrics.get("avg_score", 0) > 0:
-            drop = baseline_metrics["avg_score"] - recent_metrics["avg_score"]
+        if recent_score is not None and baseline_metrics.get("avg_score", 0) > 0:
+            drop = baseline_metrics["avg_score"] - recent_score
             if drop > self.THRESHOLDS["quality_drop"]:
                 regressions.append(Regression(
                     type     = "quality_regression",
@@ -68,7 +70,7 @@ class RegressionDetector:
                 metric   = recent_metrics["error_rate"],
                 baseline = self.THRESHOLDS["max_error_rate"],
                 delta    = recent_metrics["error_rate"] - self.THRESHOLDS["max_error_rate"],
-                action   = "Check Anthropic API status. Review error logs immediately."
+                action   = "Check your LLM provider's status page and your application error logs immediately."
             ))
 
         if (baseline_metrics.get("avg_latency_ms", 0) > 0 and

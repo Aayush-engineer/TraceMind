@@ -101,7 +101,9 @@ async def get_span_hallucination(
     }
 
 @router.post("/consistency-check")
+@limiter.limit("5/minute")
 async def consistency_check(
+    request: Request,
     body:    dict,
     project: Project = Depends(get_current_project),
 ):

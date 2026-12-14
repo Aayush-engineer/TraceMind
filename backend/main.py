@@ -28,45 +28,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-class ConnectionManager:
-
-    def __init__(self):
-        self._connections: dict[str, list[WebSocket]] = {}
-
-    async def connect(self, project_id: str, ws: WebSocket):
-        await ws.accept()
-        self._connections.setdefault(project_id, []).append(ws)
-        logger.info(f"WS connected: project={project_id} "
-                    f"total={len(self._connections[project_id])}")
-
-    def disconnect(self, project_id: str, ws: WebSocket):
-        conns = self._connections.get(project_id, [])
-        if ws in conns:
-            conns.remove(ws)
-        logger.info(f"WS disconnected: project={project_id} "
-                    f"remaining={len(conns)}")
-
-    async def broadcast(self, project_id: str, message: dict):
-        import json
-        conns   = self._connections.get(project_id, [])
-        dead    = []
-        payload = json.dumps(message)
-
-        for ws in conns:
-            try:
-                await ws.send_text(payload)
-            except Exception:
-                dead.append(ws)
-
-        for ws in dead:
-            self.disconnect(project_id, ws)
-
-    async def broadcast_all(self, message: dict):
-        for project_id in list(self._connections.keys()):
-            await self.broadcast(project_id, message)
-
-
-manager = ConnectionManager()
+from .core.ws import manager
 
 
 @asynccontextmanager
@@ -101,9 +63,8 @@ async def lifespan(app: FastAPI):
     await loop.run_in_executor(None, _reconcile_orphaned_runs)
 
     worker = EvalWorker()
-    worker_task = asyncio.create_task(worker.run())
-
     worker.ws_manager = manager
+    worker_task = asyncio.create_task(worker.run())
 
     logger.info("TraceMind ready")
     logger.warning(
@@ -144,7 +105,8 @@ origins = [
     "https://tracemind-1kf0h2tak-aayush-s-projects.vercel.app",
     os.getenv("FRONTEND_URL", ""),
 ]
-origins = [o for o in origins if o]
+origins += [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",")]
+origins = sorted({o for o in origins if o})
 
 app.add_middleware(
     CORSMiddleware,
@@ -169,6 +131,22 @@ app.include_router(admin_router,     prefix="/api")
 
 @app.websocket("/ws/{project_id}")
 async def websocket_endpoint(ws: WebSocket, project_id: str):
+    # Browsers cannot set headers on WebSocket, so the API key travels as ?token=.
+    from sqlalchemy import select
+    from .db.database import AsyncSessionLocal
+    from .db.models   import Project
+
+    token = ws.query_params.get("token", "").strip()
+    project = None
+    if token.startswith("ef_live_"):
+        async with AsyncSessionLocal() as db:
+            project = (await db.execute(
+                select(Project).where(Project.api_key == token)
+            )).scalar_one_or_none()
+    if project is None or project.id != project_id:
+        await ws.close(code=1008)   # policy violation
+        return
+
     await manager.connect(project_id, ws)
 
     try:
@@ -189,7 +167,7 @@ async def websocket_endpoint(ws: WebSocket, project_id: str):
 
 async def _push_metrics_update(project_id: str, ws: WebSocket):
     import time
-    from sqlalchemy import func, and_
+    from sqlalchemy import func, and_, select
     from .db.database import AsyncSessionLocal
     from .db.models   import Span
 
@@ -198,13 +176,14 @@ async def _push_metrics_update(project_id: str, ws: WebSocket):
             since = time.time() - 86400
 
             result = await db.execute(
-                __import__("sqlalchemy").select(
+                select(
                     func.avg(Span.judge_score).label("avg_score"),
                     func.count(Span.id).label("total"),
                 ).where(
                     and_(
-                        Span.project_id == project_id,
-                        Span.timestamp  >= since
+                        Span.project_id  == project_id,
+                        Span.timestamp   >= since,
+                        Span.judge_score >= 0,
                     )
                 )
             )

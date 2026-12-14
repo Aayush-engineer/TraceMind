@@ -5,6 +5,8 @@ from typing import Optional
 
 import httpx
 
+from .url_safety import validate_outbound_url
+
 logger = logging.getLogger(__name__)
 
 RETRY_DELAYS = [0, 30, 300, 1800, 7200]   
@@ -78,6 +80,7 @@ def _attempt_delivery(db_session, delivery) -> None:
     delivery.last_attempt_at = now
 
     try:
+        validate_outbound_url(delivery.webhook_url)
         with httpx.Client(timeout=10) as client:
             r = client.post(
                 delivery.webhook_url,

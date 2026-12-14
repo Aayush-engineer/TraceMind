@@ -37,7 +37,13 @@ services:
     environment:
       DATABASE_URL:    postgresql+asyncpg://tracemind:${POSTGRES_PASSWORD:-tracemind_dev}@db:5432/tracemind
       REDIS_URL:       redis://redis:6379/0
-      GROQ_API_KEY:    ${GROQ_API_KEY}
+      GROQ_API_KEY:    ${GROQ_API_KEY:-}
+      GROQ_FAST_MODEL: ${GROQ_FAST_MODEL:-openai/gpt-oss-20b}
+      GROQ_SMART_MODEL: ${GROQ_SMART_MODEL:-openai/gpt-oss-120b}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY:  ${OPENAI_API_KEY:-}
+      ALLOW_PRIVATE_WEBHOOKS: ${ALLOW_PRIVATE_WEBHOOKS:-}
+      DB_SSL:          disable
       SECRET_KEY:      ${SECRET_KEY:-change_this_in_production_please}
       ENVIRONMENT:     ${ENVIRONMENT:-production}
       LOG_LEVEL:       ${LOG_LEVEL:-INFO}

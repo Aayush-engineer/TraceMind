@@ -26,6 +26,19 @@ PRICES: dict[str, dict[str, float]] = {
 }
 
 
+def _load_price_overrides() -> None:
+    """MODEL_PRICES_JSON=/path/prices.json  ->  {"provider/model": {"input": $/1M, "output": $/1M}}"""
+    import json, os
+    path = os.getenv("MODEL_PRICES_JSON", "")
+    if path and os.path.exists(path):
+        with open(path) as f:
+            PRICES.update({k.lower(): v for k, v in json.load(f).items()})
+
+
+_load_price_overrides()
+_warned_models: set[str] = set()
+
+
 def estimate_cost(
     provider:      str,
     model:         str,
@@ -50,6 +63,11 @@ def estimate_cost(
                 8
             )
 
+    if key not in _warned_models:
+        _warned_models.add(key)
+        import logging
+        logging.getLogger(__name__).warning(
+            "No price known for '%s' - cost will show as $0. Add it via MODEL_PRICES_JSON.", key)
     return 0.0
 
 

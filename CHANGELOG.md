@@ -1,5 +1,35 @@
 # Changelog
 
+## [Unreleased]
+
+### Security
+- Trace ingestion now trusts the API key, not the `project` field in the payload (a key could write spans into any project).
+- `POST /api/alerts` can only create alerts for the authenticated project.
+- WebSocket `/ws/{project_id}` requires `?token=<api key>` for that project.
+- Eval/alert `webhook_url` values are SSRF-checked (private/loopback/metadata addresses rejected; `ALLOW_PRIVATE_WEBHOOKS` to opt out).
+- Agent tools can no longer read another project's failures or write to another project's datasets/alerts.
+- `POST /api/projects` rate-limited (10/hour/IP, `PROJECT_CREATE_LIMIT`).
+
+### Fixed
+- Evals with `webhook_url` passed a coroutine object to the judge instead of the agent's answer.
+- Regression alerts were never delivered to webhooks; there was no way to set a project's webhook. Added `PUT /api/projects/{id}/webhook`.
+- Regression checks mixed all projects together and filed every alert under the first project; now per project, de-duplicated (6h cooldown).
+- Judge-failure sentinel scores (`-1`) were averaged into quality scores and faked regressions.
+- Error rate used scored spans as denominator; now all spans.
+- Re-sent spans (SDK retries) failed the whole batch with a 500; duplicates are now skipped. Batches capped at 500.
+- Groq default models (`llama-3.1-8b-instant`, `llama-3.3-70b-versatile`) were retired on 2026-08-16; defaults are now `openai/gpt-oss-20b` / `-120b`, with token headroom for reasoning models. Anthropic defaults updated.
+- Span scoring: batch of 20 (was 5), drains backlog without idling, sees up to 1000/1500 chars, gives up on a span after 3 failures.
+- `/api/hallucination/consistency-check` called a method that did not exist.
+- Metrics: `hours` is capped (was unbounded query fan-out); one query instead of two per hour; pass rate uses the same window as the average.
+- Postgres in docker-compose: `postgresql+asyncpg://` URL broke the sync engine; TLS is now required only for remote hosts (`DB_SSL` to override).
+- `frontend/Dockerfile` was missing; Live page hardcoded `ws://localhost:8000`.
+- SDK silently dropped spans on any failed flush; it now retries network/5xx failures and warns once on auth/project errors.
+- Missing `greenlet` dependency broke fresh installs; README clone path fixed.
+- Live view now receives real-time `new_span` events.
+
+### Added
+- `scripts/doctor.sh` one-command health check; `MODEL_PRICES_JSON`, `TRACEMIND_MIN_QUALITY` etc. for tuning.
+
 ## [0.1.0] — 2026-04-08
 
 ### Added

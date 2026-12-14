@@ -16,14 +16,17 @@ detector = RegressionDetector()
 
 class EvalWorker:
 
-    POLL_INTERVAL       = 30   
-    SCORE_BATCH_SIZE    = 5 
-    MAX_RETRIES         = 3    
+    POLL_INTERVAL       = 30
+    SCORE_BATCH_SIZE    = 20
+    MAX_RETRIES         = 3
+    ALERT_COOLDOWN_S    = 6 * 3600   # don't re-fire the same alert type for a project
 
     def __init__(self):
         self._running  = False
         self._task     = None
         self._last_retention_run: float = 0.0
+        self.ws_manager = None
+        self._score_failures: dict[str, int] = {}
 
     async def _broadcast(self, project_id: str, message: dict):
         if self.ws_manager:
@@ -34,21 +37,24 @@ class EvalWorker:
         logger.info("EvalWorker started")
 
         while self._running:
+            backlog = False
             try:
-                await self._tick()
+                backlog = await self._tick()
             except Exception:
                 logger.exception("EvalWorker tick failed")
 
-            await asyncio.sleep(self.POLL_INTERVAL)
+            # A full scoring batch means there is more waiting: keep draining
+            # instead of idling for POLL_INTERVAL between batches.
+            await asyncio.sleep(1 if backlog else self.POLL_INTERVAL)
 
     async def stop(self):
         self._running = False
         logger.info("EvalWorker stopped")
 
 
-    async def _tick(self):
+    async def _tick(self) -> bool:
         await self._process_pending_runs()
-        await self._score_unscored_spans()
+        scored = await self._score_unscored_spans()
         await self._check_regressions()
         await self._process_webhook_retries()
 
@@ -56,13 +62,28 @@ class EvalWorker:
         if now - self._last_retention_run > 86400:
             logger.info("Running nightly retention cleanup...")
             loop = asyncio.get_running_loop()
-            await loop.run_in_executor(None, run_retention_cleanup_sync, get_sync_db())
+            await loop.run_in_executor(None, self._run_retention)
             self._last_retention_run = now
+        return scored >= self.SCORE_BATCH_SIZE
+
+    @staticmethod
+    def _run_retention():
+        db = get_sync_db()
+        try:
+            run_retention_cleanup_sync(db)
+        finally:
+            db.close()
 
     async def _process_webhook_retries(self):
         from ..core.webhook_delivery import process_pending_deliveries_sync
         loop = asyncio.get_running_loop()
-        n = await loop.run_in_executor(None, process_pending_deliveries_sync, get_sync_db())
+        def _go():
+            db = get_sync_db()
+            try:
+                return process_pending_deliveries_sync(db)
+            finally:
+                db.close()
+        n = await loop.run_in_executor(None, _go)
         if n:
             logger.info("Processed %d webhook deliveries", n) 
 
@@ -96,25 +117,25 @@ class EvalWorker:
             db.close()
 
 
-    async def _score_unscored_spans(self):
+    async def _score_unscored_spans(self) -> int:
         loop = asyncio.get_running_loop()
 
         def _fetch_unscored():
             db = get_sync_db()
             try:
                 return db.query(Span).filter(
-                    Span.judge_score == None,  
+                    Span.judge_score == None,
                     Span.output      != "",
                     Span.input       != "",
                     Span.error       == ""
-                ).limit(self.SCORE_BATCH_SIZE).all()
+                ).order_by(Span.timestamp.desc()).limit(self.SCORE_BATCH_SIZE).all()
             finally:
                 db.close()
 
         spans = await loop.run_in_executor(None, _fetch_unscored)
 
         if not spans:
-            return
+            return 0
 
         logger.info(f"Worker scoring {len(spans)} unscored spans")
 
@@ -127,12 +148,19 @@ class EvalWorker:
                         "marking as unscorable (score=-1) to stop retry loop",
                         span.id,
                     )
-                    await loop.run_in_executor(None, self._save_score, span.id, -1.0)
-                else:
-                    await loop.run_in_executor(None, self._save_score, span.id, score)
-                await asyncio.sleep(0.5)
+                    score = -1.0
+                await loop.run_in_executor(None, self._save_score, span.id, score)
+                self._score_failures.pop(span.id, None)
             except Exception:
-                logger.exception(f"Failed to score span {span.id}")
+                # Provider outage etc. Retry on later ticks, but give up after
+                # MAX_RETRIES so one poisoned span can't block the queue forever.
+                n = self._score_failures.get(span.id, 0) + 1
+                self._score_failures[span.id] = n
+                logger.exception(f"Failed to score span {span.id} (attempt {n})")
+                if n >= self.MAX_RETRIES:
+                    await loop.run_in_executor(None, self._save_score, span.id, -1.0)
+                    self._score_failures.pop(span.id, None)
+        return len(spans)
 
     async def _score_span(self, input_text: str, output: str) -> Optional[float]:
         from ..core.llm import chat
@@ -141,17 +169,17 @@ class EvalWorker:
         def _call() -> Optional[float]:
             result = chat(
                 messages = [{"role": "user", "content":
-                    f"Input: {input_text[:300]}\nOutput: {output[:300]}\n"
+                    f"Input: {input_text[:1000]}\nOutput: {output[:1500]}\n"
                     f"Rate the quality of this AI response from 1-10. "
                     f"Return ONLY a single number."}],
                 system     = "You rate AI response quality. Return ONLY a number 1-10.",
                 model      = "fast",
-                max_tokens = 5
+                max_tokens = 20
             )
-            match = re.search(r"\d+(\.\d+)?", result)
+            match = re.search(r"\d+(\.\d+)?", result or "")
             if not match:
                 return None
-            return min(10.0, max(0.0, float(match.group())))
+            return min(10.0, max(1.0, float(match.group())))
 
         return await loop.run_in_executor(None, _call)
 
@@ -165,160 +193,141 @@ class EvalWorker:
         finally:
             db.close()
 
-    async def _check_regressions(self):
-        loop = asyncio.get_running_loop()
+    # ── Regression detection (per project) ──────────────────────────────────
 
-        def _get_metrics():
-            import time
-            db = get_sync_db()
-            try:
-                now      = time.time()
-                hour_ago = now - 3600
-                week_ago = now - 604800
-
-                from sqlalchemy import func
-                recent = db.query(
-                    func.avg(Span.judge_score).label("avg_score"),
-                    func.count(Span.id).label("count"),
-                    func.avg(Span.duration_ms).label("avg_latency_ms"),
-                ).filter(
-                    Span.timestamp   >= hour_ago,
-                    Span.judge_score != None  
-                ).one()
-
-                baseline = db.query(
-                    func.avg(Span.judge_score).label("avg_score"),
-                    func.avg(Span.duration_ms).label("avg_latency_ms"),
-                ).filter(
-                    Span.timestamp   >= week_ago,
-                    Span.timestamp   <  hour_ago,
-                    Span.judge_score != None  
-                ).one()
-
-                error_count = db.query(func.count(Span.id)).filter(
-                    Span.timestamp >= hour_ago,
-                    Span.error     != None,
-                    Span.error     != ""
-                ).scalar() or 0
-
-                total_count = recent.count or 0
-                error_rate  = error_count / total_count if total_count > 0 else 0
-
-                return {
-                    "recent": {
-                        "avg_score":      float(recent.avg_score    or 0),
-                        "avg_latency_ms": float(recent.avg_latency_ms or 0),
-                        "error_rate":     error_rate,
-                        "count":          total_count,
-                    },
-                    "baseline": {
-                        "avg_score":      float(baseline.avg_score    or 0),
-                        "avg_latency_ms": float(baseline.avg_latency_ms or 0),
-                    }
-                }
-            finally:
-                db.close()
-
-        metrics = await loop.run_in_executor(None, _get_metrics)
-
-        if metrics["recent"]["count"] < 10:
-            return
-
-        regressions = await detector.check_all(
-            metrics["recent"],
-            metrics["baseline"]
-        )
-
-        if regressions:
-            loop = asyncio.get_running_loop()
-            await loop.run_in_executor(
-                None, self._save_alerts, regressions
-            )
-
-            for reg in regressions:
-                await self._broadcast("system", {
-                    "type":     "new_alert",
-                    "severity": reg.severity,
-                    "message":  reg.action,
-                })
-
-    async def _check_semantic_drift(self):
-        loop = asyncio.get_running_loop()
-
-        def _compute():
-            from ..core.llm import embed
-            db    = get_sync_db()
-            try:
-                import time
-                now       = time.time()
-                week_ago  = now - 7 * 86400
-                month_ago = now - 30 * 86400
-
-                recent = db.query(Span).filter(
-                    Span.timestamp   >= week_ago,
-                    Span.output      != "",
-                    Span.judge_score != None,
-                ).limit(50).all()
-
-                baseline = db.query(Span).filter(
-                    Span.timestamp   >= month_ago,
-                    Span.timestamp   <  week_ago,
-                    Span.output      != "",
-                    Span.judge_score != None,
-                ).limit(50).all()
-
-                if len(recent) < 10 or len(baseline) < 10:
-                    return None
-
-                recent_lengths   = [len(s.output) for s in recent]
-                baseline_lengths = [len(s.output) for s in baseline]
-                avg_recent   = sum(recent_lengths)   / len(recent_lengths)
-                avg_baseline = sum(baseline_lengths) / len(baseline_lengths)
-                length_drift = abs(avg_recent - avg_baseline) / max(avg_baseline, 1)
-
-                return {
-                    "length_drift_pct":  round(length_drift * 100, 1),
-                    "recent_avg_length": round(avg_recent),
-                    "baseline_avg_length": round(avg_baseline),
-                    "behavioral_drift_detected": length_drift > 0.3,
-                    "recent_count":   len(recent),
-                    "baseline_count": len(baseline),
-                }
-            finally:
-                db.close()
-
-        drift_result = await loop.run_in_executor(None, _compute)
-        if drift_result and drift_result.get("behavioral_drift_detected"):
-            logger.warning(
-                f"Behavioral drift detected: response length changed "
-                f"{drift_result['length_drift_pct']:.0f}% "
-                f"({drift_result['baseline_avg_length']} → "
-                f"{drift_result['recent_avg_length']} chars)"
-            )            
-
-    def _save_alerts(self, regressions: list) -> None:
-        from ..db.database import get_sync_db
-        from ..db.models   import Alert, Project
-
+    def _collect_metrics(self) -> dict:
+        """{project_id: {"recent": {...}, "baseline": {...}}} for projects with recent traffic."""
+        from sqlalchemy import func, case
         db = get_sync_db()
         try:
-            project = db.query(Project).first()
+            now      = time.time()
+            hour_ago = now - 3600
+            week_ago = now - 604800
+            scored   = Span.judge_score >= 0
+
+            recent_rows = db.query(
+                Span.project_id,
+                func.count(Span.id).label("total"),
+                func.sum(case((scored, 1), else_=0)).label("scored"),
+                func.avg(case((scored, Span.judge_score))).label("avg_score"),
+                func.avg(Span.duration_ms).label("avg_latency_ms"),
+                func.sum(case(((Span.error != None) & (Span.error != ""), 1), else_=0)).label("errors"),
+            ).filter(Span.timestamp >= hour_ago).group_by(Span.project_id).all()
+
+            baseline_rows = {
+                r.project_id: r for r in db.query(
+                    Span.project_id,
+                    func.avg(case((scored, Span.judge_score))).label("avg_score"),
+                    func.avg(Span.duration_ms).label("avg_latency_ms"),
+                ).filter(
+                    Span.timestamp >= week_ago, Span.timestamp < hour_ago
+                ).group_by(Span.project_id).all()
+            }
+
+            out = {}
+            for r in recent_rows:
+                total  = int(r.total or 0)
+                n_scored = int(r.scored or 0)
+                base   = baseline_rows.get(r.project_id)
+                out[r.project_id] = {
+                    "recent": {
+                        # None => too few scored spans to judge quality yet
+                        "avg_score":      float(r.avg_score) if n_scored >= 10 and r.avg_score is not None else None,
+                        "avg_latency_ms": float(r.avg_latency_ms or 0),
+                        "error_rate":     (int(r.errors or 0) / total) if total else 0.0,
+                        "count":          total,
+                    },
+                    "baseline": {
+                        "avg_score":      float(base.avg_score or 0) if base else 0.0,
+                        "avg_latency_ms": float(base.avg_latency_ms or 0) if base else 0.0,
+                    },
+                }
+            return out
+        finally:
+            db.close()
+
+    async def _check_regressions(self):
+        loop = asyncio.get_running_loop()
+        per_project = await loop.run_in_executor(None, self._collect_metrics)
+
+        for project_id, m in per_project.items():
+            if m["recent"]["count"] < 10:
+                continue
+            regressions = await detector.check_all(m["recent"], m["baseline"])
+            if not regressions:
+                continue
+
+            created = await loop.run_in_executor(None, self._save_alerts, project_id, regressions)
+            for reg in created:
+                await self._broadcast(project_id, {
+                    "type":     "new_alert",
+                    "severity": reg.severity,
+                    "message":  reg.message,
+                })
+
+    def _save_alerts(self, project_id: str, regressions: list) -> list:
+        """Persist alerts for one project (skipping ones already open) and queue webhooks."""
+        from ..db.models import Project, WebhookDelivery
+        from datetime import datetime
+
+        db = get_sync_db()
+        created = []
+        try:
+            project = db.query(Project).filter_by(id=project_id).first()
             if not project:
-                logger.warning("No projects in DB yet — skipping alert")
-                return
+                return []
+
+            cutoff = datetime.utcfromtimestamp(time.time() - self.ALERT_COOLDOWN_S)
+            open_types = {
+                a.type for a in db.query(Alert).filter(
+                    Alert.project_id == project_id,
+                    Alert.resolved   == False,
+                    Alert.created_at >= cutoff,
+                ).all()
+            }
 
             for reg in regressions:
+                if reg.type in open_types:
+                    continue
                 alert = Alert(
-                    project_id = project.id,
-                    type       = reg.type,
-                    severity   = reg.severity,
-                    message    = reg.action,
-                    resolved   = False,
+                    project_id   = project_id,
+                    type         = reg.type,
+                    severity     = reg.severity,
+                    message      = f"{reg.message}. {reg.action}",
+                    metric_value = reg.metric,
+                    threshold    = reg.baseline,
+                    resolved     = False,
+                    webhook_url  = project.webhook_url,
                 )
                 db.add(alert)
+                db.flush()
+                created.append(reg)
+
+                if project.webhook_url:
+                    text = (f"TraceMind alert [{reg.severity.upper()}] "
+                            f"project '{project.name}': {reg.message}. {reg.action}")
+                    db.add(WebhookDelivery(
+                        alert_id    = alert.id,
+                        project_id  = project_id,
+                        webhook_url = project.webhook_url,
+                        # "text" makes this a valid Slack incoming-webhook body;
+                        # generic receivers get the structured fields too.
+                        payload_json = {
+                            "text":       text,
+                            "alert_id":   alert.id,
+                            "project":    project.name,
+                            "type":       reg.type,
+                            "severity":   reg.severity,
+                            "message":    reg.message,
+                            "action":     reg.action,
+                            "timestamp":  time.time(),
+                        },
+                    ))
             db.commit()
         except Exception as e:
             db.rollback()
             logger.error(f"Failed to save alerts: {e}")
+            return []
         finally:
             db.close()
+        return created

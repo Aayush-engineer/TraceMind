@@ -83,7 +83,8 @@ export default function Live({ projectId, apiKey, apiUrl }: AppContext) {
 
     function connect() {
       if (!mountedRef.current) return
-      const ws = new WebSocket(`ws://localhost:8000/ws/${projectId}`)
+      const wsBase = apiUrl.replace(/^http/, "ws").replace(/\/$/, "")
+      const ws = new WebSocket(`${wsBase}/ws/${projectId}?token=${encodeURIComponent(apiKey)}`)
       wsRef.current = ws
 
       ws.onopen  = () => { if (mountedRef.current) setConnected(true) }
@@ -108,7 +109,7 @@ export default function Live({ projectId, apiKey, apiUrl }: AppContext) {
       clearTimeout(reconnectTimer)
       wsRef.current?.close()
     }
-  }, [projectId, addSpan])
+  }, [projectId, apiKey, apiUrl, addSpan])
 
   // Polling fallback (fills gaps when WS misses events)
   useEffect(() => {
