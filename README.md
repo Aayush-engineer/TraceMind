@@ -132,6 +132,48 @@ npm install && npm run dev
 
 Open **http://localhost:3000** · API docs: **http://localhost:8000/docs**
 
+The default install is small (about 100 MB, no torch). For better paraphrase
+matching in failure search, optionally add
+`pip install -r backend/requirements-ml.txt` (about 1 GB); without it a
+built-in hashing embedder is used.
+
+### See it working in 2 minutes (no API key needed)
+
+```bash
+python -m backend.demo      # creates a demo project with ~160 traces and prints its ID and API key
+```
+
+Start the backend, open the dashboard, paste the printed project ID and API
+key, and look at the refund questions that started failing six hours ago.
+`python -m backend.demo --reset` starts over.
+
+### Send traces from any language (OpenTelemetry)
+
+Anything that exports OpenTelemetry traces works, with no TraceMind SDK:
+JavaScript/TypeScript (Vercel AI SDK, Mastra), OpenLLMetry/Traceloop,
+OpenInference, or plain OTel GenAI instrumentation.
+
+```bash
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:8000
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer ef_live_..."
+```
+
+Both `http/json` and `http/protobuf` (gzip or plain) are accepted at
+`/v1/traces`. The API key decides the project. Spans without LLM data (HTTP,
+database) are skipped; set `OTLP_KEEP_ALL=true` to keep everything.
+
+### Check that the judge agrees with you
+
+```bash
+# thumbs or a 0-10 score on a trace
+curl -X POST http://localhost:8000/api/labels/span/<span_id> \
+  -H "Authorization: Bearer ef_live_..." -H "Content-Type: application/json" \
+  -d '{"label": "bad", "note": "wrong refund policy"}'
+
+# after ~30 labels: agreement, kappa, and whether the judge runs generous or harsh
+curl http://localhost:8000/api/labels/judge-agreement -H "Authorization: Bearer ef_live_..."
+```
+
 ### Create your first project
 
 ```bash
@@ -394,9 +436,11 @@ the time with recoverable errors. When Anthropic or OpenAI keys are
 configured, TraceMind automatically uses native function calling on those
 providers. Groq remains the free-tier fallback.
 
-**Why sentence-transformers instead of OpenAI embeddings?**
-Zero external API dependency, zero cost, works fully offline — the embedding
-model's weights are baked into the Docker image and loaded with
+**Why local embeddings instead of OpenAI embeddings?**
+Zero external API dependency, zero cost, works fully offline. By default a
+built-in hashing embedder is used (no download). With `requirements-ml.txt`
+(or `docker build --build-arg WITH_ML=true .`) sentence-transformers is used
+and its weights are baked into the Docker image and loaded with
 `HF_HUB_OFFLINE=1`, so semantic search over past failures never needs a
 network call at runtime. Trade-off: 384-dim local embeddings are less
 powerful than `text-embedding-3-small`'s 1536-dim, which is an acceptable
@@ -413,7 +457,7 @@ trade for a self-hosted, $0-infrastructure tool.
 | Decision | Choice | Why |
 |----------|--------|-----|
 | LLM provider | Groq (gpt-oss), fallback chain to OpenAI/Anthropic | Free tier, <500ms, circuit-breaker fallback |
-| Embeddings | sentence-transformers, local, offline | Zero cost, works offline, no API key |
+| Embeddings | built-in hashing by default; sentence-transformers optional | Zero cost, works offline, small install |
 | Eval concurrency | asyncio.Semaphore(3) | 100 cases in 30s vs 8min sequential |
 | Agent memory | ChromaDB semantic search | Past failures searchable by meaning |
 | DB migrations | Alembic (not create_all) | Schema versioning, zero-downtime updates |
@@ -579,7 +623,7 @@ POSTGRES_PASSWORD=tracemind    # Optional — docker-compose only
 | Migrations | Alembic |
 | Vector DB | ChromaDB (local) |
 | LLM | Groq (gpt-oss 20B/120B by default), with Anthropic/OpenAI fallback |
-| Embeddings | sentence-transformers (local, offline) |
+| Embeddings | built-in hashing (default) or sentence-transformers (optional) |
 | Rate limiting | slowapi |
 | Frontend | React 18 + Vite + TypeScript |
 | Charts | Recharts |

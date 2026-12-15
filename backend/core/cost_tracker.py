@@ -4,8 +4,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
+# USD per 1M tokens. Prices change often: check the provider page and override
+# with MODEL_PRICES_JSON (see below) instead of editing this file.
 PRICES: dict[str, dict[str, float]] = {
-    # Groq
+    # Groq - gpt-oss list prices as of Dec 2026 (third-party tracker; Groq raised
+    # them on ~Dec 1, 2026 from 0.15/0.60 and 0.075/0.30). Verify on console.groq.com.
+    "groq/openai/gpt-oss-120b":    {"input": 0.33,   "output": 0.71},
+    "groq/openai/gpt-oss-20b":     {"input": 0.17,   "output": 0.36},
+    # Groq - older models (retired for free/developer accounts on 2026-08-16)
     "groq/llama-3.1-8b-instant":   {"input": 0.05,   "output": 0.08},
     "groq/llama-3.3-70b-versatile": {"input": 0.59,   "output": 0.79},
     "groq/llama-3.1-70b-versatile": {"input": 0.59,   "output": 0.79},
@@ -16,7 +22,13 @@ PRICES: dict[str, dict[str, float]] = {
     "openai/gpt-3.5-turbo":        {"input": 0.50,   "output": 1.50},
     "openai/o3-mini":              {"input": 1.10,   "output": 4.40},
     "openai/o1":                   {"input": 15.00,  "output": 60.00},
-    # Anthropic
+    # Anthropic - current models, from platform.claude.com pricing (Dec 2026).
+    # Haiku 5.5 charges 5x for prompts over 100k tokens; the base rate is used here.
+    "anthropic/claude-haiku-5-5":  {"input": 0.10,   "output": 0.50},
+    "anthropic/claude-sonnet-5-5": {"input": 2.00,   "output": 10.00},
+    "anthropic/claude-opus-5-5":   {"input": 4.00,   "output": 20.00},
+    "anthropic/claude-fable-5-2":  {"input": 8.00,   "output": 40.00},
+    # Anthropic - older
     "anthropic/claude-opus-4-6":   {"input": 15.00,  "output": 75.00},
     "anthropic/claude-sonnet-4-6": {"input": 3.00,   "output": 15.00},
     "anthropic/claude-haiku-4-5":  {"input": 0.80,   "output": 4.00},

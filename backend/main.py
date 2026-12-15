@@ -19,6 +19,8 @@ from slowapi.errors import RateLimitExceeded
 from .core.limiter import limiter, rate_limit_exceeded_handler
 from .api import hallucination
 from .api import ab_testing
+from .api import otlp
+from .api import labels
 
 
 logging.basicConfig(
@@ -117,6 +119,11 @@ app.add_middleware(
 )
 
 app.include_router(traces.router,   prefix="/api/traces",   tags=["traces"])
+# OTLP/HTTP ingest: exporters append /v1/traces to OTEL_EXPORTER_OTLP_ENDPOINT, so
+# both http://host:8000 and http://host:8000/api/otlp work as the endpoint.
+app.include_router(otlp.router,                              tags=["otlp"])
+app.include_router(labels.router,   prefix="/api/labels",   tags=["labels"])
+app.include_router(otlp.router,     prefix="/api/otlp",     tags=["otlp"], include_in_schema=False)
 app.include_router(evals.router,    prefix="/api/evals",    tags=["evals"])
 app.include_router(datasets.router, prefix="/api/datasets", tags=["datasets"])
 app.include_router(projects.router, prefix="/api/projects", tags=["projects"])

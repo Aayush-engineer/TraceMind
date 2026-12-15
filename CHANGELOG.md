@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+- OpenTelemetry ingest: `POST /v1/traces` (also `/api/otlp/v1/traces`) accepts OTLP/HTTP JSON and protobuf, gzip or plain. Understands OTel GenAI, Vercel AI SDK, OpenInference and Traceloop attributes.
+- Human labels (`POST /api/labels/span/{span_id}`) and `GET /api/labels/judge-agreement` (mean error, bias with 95% interval, correlation, pass/fail agreement, Cohen's kappa, plain-language verdict).
+- `python -m backend.demo` seeds a demo project so a fresh install shows data without an LLM key.
+- Prices for gpt-oss (Groq) and Claude Haiku/Sonnet/Opus 5.5 and Fable 5.2, so costs no longer show $0.
+
+### Changed
+- Default install no longer needs torch/sentence-transformers (about 1 GB less). A built-in hashing embedder is used unless `backend/requirements-ml.txt` is installed; Docker builds the ML image with `--build-arg WITH_ML=true`. Vector collections are suffixed per embedder so they are never mixed.
+
 ### Security
 - Trace ingestion now trusts the API key, not the `project` field in the payload (a key could write spans into any project).
 - `POST /api/alerts` can only create alerts for the authenticated project.

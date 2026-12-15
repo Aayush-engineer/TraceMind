@@ -253,6 +253,45 @@ def chat(messages: list[dict], system: str = "", model: str = "fast",
 _embed_model = None
 _embedding_cache: dict[str, list[float]] = {}
 _MAX_CACHE = 500
+_HASH_DIMS = 384          # same width as all-MiniLM-L6-v2, so vector stores stay compatible
+
+
+def embedding_backend() -> str:
+    """Which embedder is active.
+
+    "st"   - sentence-transformers (better semantic matching; `pip install -r backend/requirements-ml.txt`)
+    "hash" - built-in, dependency-free feature hashing: good at near-duplicate failures,
+             weaker on paraphrases. Used automatically when sentence-transformers is absent.
+    Force one with EMBED_BACKEND=st|hash.
+    """
+    forced = os.getenv("EMBED_BACKEND", "").lower()
+    if forced in ("st", "hash"):
+        return forced
+    import importlib.util
+    return "st" if importlib.util.find_spec("sentence_transformers") else "hash"
+
+
+def collection_suffix() -> str:
+    """Vector collections made by different embedders must not be mixed."""
+    return "" if embedding_backend() == "st" else "_hash"
+
+
+def _hash_embed(text: str) -> list[float]:
+    """Signed feature hashing over word unigrams + bigrams, L2-normalised."""
+    import math
+    import re
+    words = re.findall(r"\w+", text.lower())
+    feats = words + [f"{a} {b}" for a, b in zip(words, words[1:])]
+    vec = [0.0] * _HASH_DIMS
+    counts: dict[str, int] = {}
+    for f in feats:
+        counts[f] = counts.get(f, 0) + 1
+    for f, c in counts.items():
+        h = int.from_bytes(hashlib.blake2b(f.encode(), digest_size=8).digest(), "big")
+        sign = 1.0 if (h >> 63) & 1 else -1.0
+        vec[h % _HASH_DIMS] += sign * (1.0 + math.log(c))
+    norm = math.sqrt(sum(v * v for v in vec)) or 1.0
+    return [v / norm for v in vec]
 
 
 def _get_embed_model():
@@ -265,6 +304,8 @@ def _get_embed_model():
 
 
 def embed(texts: list[str]) -> list[list[float]]:
+    if embedding_backend() == "hash":
+        return [_hash_embed(t) for t in texts]
     model = _get_embed_model()
     result: list[Optional[list[float]]] = [None] * len(texts)
     to_compute: list[str] = []

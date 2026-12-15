@@ -1,0 +1,8 @@
+# Optional: better semantic failure search (paraphrase matching).
+# Adds ~0.6-1.2 GB. Without it TraceMind uses a built-in hashing embedder
+# (see backend/core/llm.py, embedding_backend()).
+#
+#   pip install -r backend/requirements.txt -r backend/requirements-ml.txt
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch>=2.0.0
+sentence-transformers>=3.0.0
