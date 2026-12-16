@@ -255,6 +255,61 @@ def dataset_list() -> None:
         sys.exit(1)
 
 
+
+@cli.command("ci")
+@click.option("--dataset", "-d", required=True, help="Dataset to run (e.g. the regression set)")
+@click.option("--cmd",  "app_cmd",  default=None, help="Command that answers: input on stdin, answer on stdout")
+@click.option("--func", "app_func", default=None, help="Python function package.module:function (str -> str)")
+@click.option("--min-pass-rate", default=0.80, show_default=True, type=float, help="Fail below this pass rate (0-1)")
+@click.option("--max-drop", default=None, type=float, help="Also fail if the pass rate falls this far below the baseline (e.g. 0.05)")
+@click.option("--baseline", is_flag=True, help="Save this run as the baseline (use on your main branch)")
+@click.option("--criteria", "-c", default="accurate,helpful", show_default=True, help="Comma-separated judge criteria")
+@click.option("--app-timeout", default=60.0, show_default=True, type=float, help="Seconds per example for --cmd")
+@click.option("--workers", default=4, show_default=True, type=int, help="Examples answered in parallel")
+@click.option("--timeout", default=600.0, show_default=True, type=float, help="Seconds to wait for judging")
+@click.option("--git-commit", default=lambda: os.getenv("GITHUB_SHA", ""), help="Commit to record (default $GITHUB_SHA)")
+@click.option("--json-out", default=None, help="Write the result as JSON to this file")
+def ci(dataset, app_cmd, app_func, min_pass_rate, max_drop, baseline, criteria,
+       app_timeout, workers, timeout, git_commit, json_out) -> None:
+    """Run your app on a dataset in CI and fail the build if quality drops.
+
+    Exit 0 = passed, 1 = quality gate failed, 2 = the check could not run.
+    """
+    from .. import ci as gate
+
+    if bool(app_cmd) == bool(app_func):
+        click.echo("Error: give exactly one of --cmd or --func", err=True)
+        sys.exit(gate.EXIT_INFRA)
+    cfg = _get_config()
+    try:
+        app = gate.command_app(app_cmd, app_timeout) if app_cmd else gate.load_func(app_func)
+        with _client(cfg) as client:
+            res = gate.run_gate(
+                client, dataset, app,
+                criteria=[c.strip() for c in criteria.split(",") if c.strip()],
+                min_pass_rate=min_pass_rate, max_drop=max_drop, baseline=baseline,
+                git_commit=git_commit, workers=workers, poll_timeout=timeout,
+                log=lambda m: click.echo(m),
+            )
+    except gate.GateInfraError as exc:
+        click.echo(f"Could not run the quality gate: {exc}", err=True)
+        sys.exit(gate.EXIT_INFRA)
+    except httpx.HTTPError as exc:
+        click.echo(f"Could not reach TraceMind at {cfg['base_url']}: {exc}", err=True)
+        sys.exit(gate.EXIT_INFRA)
+
+    md = gate.render_markdown(res)
+    click.echo("\n" + md)
+    summary = os.getenv("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as fh:
+            fh.write(md)
+    if json_out:
+        with open(json_out, "w", encoding="utf-8") as fh:
+            json.dump(res.as_dict(), fh, indent=2)
+    sys.exit(gate.EXIT_OK if res.passed else gate.EXIT_QUALITY)
+
+
 @cli.group()
 def agent() -> None:
     pass

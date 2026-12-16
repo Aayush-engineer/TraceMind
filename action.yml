@@ -1,0 +1,80 @@
+name: "TraceMind quality gate"
+description: "Run your LLM app on a TraceMind dataset and fail the pull request if answer quality drops."
+branding:
+  icon: check-circle
+  color: green
+
+inputs:
+  dataset:
+    description: "Dataset to run (for example the regression set built from real failures)."
+    required: true
+    default: regression
+  command:
+    description: "Command that answers one example: the input arrives on stdin, print the answer to stdout. Use this or `func`."
+    required: false
+  func:
+    description: "Python function as package.module:function (str -> str, sync or async). Use this or `command`."
+    required: false
+  api-key:
+    description: "TraceMind project API key. Store it as a repository secret."
+    required: true
+  base-url:
+    description: "URL of your TraceMind server, for example https://tracemind.example.com"
+    required: true
+  min-pass-rate:
+    description: "Fail below this pass rate (0 to 1)."
+    required: false
+    default: "0.8"
+  max-drop:
+    description: "Also fail if the pass rate falls this far below the baseline (for example 0.05). Empty turns this off."
+    required: false
+    default: ""
+  baseline:
+    description: "Set to true on your main branch to save this run as the baseline for pull requests."
+    required: false
+    default: "false"
+  criteria:
+    description: "Comma-separated judge criteria."
+    required: false
+    default: "accurate,helpful"
+  python-version:
+    description: "Python version used to run the check."
+    required: false
+    default: "3.12"
+  sdk-install:
+    description: "How to install the SDK (a pip requirement). Defaults to the SDK in the TraceMind repository."
+    required: false
+    default: "git+https://github.com/Aayush-engineer/TraceMind#subdirectory=sdk/python"
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+    - name: Install the TraceMind SDK
+      shell: bash
+      env:
+        TM_SDK_INSTALL: ${{ inputs.sdk-install }}
+      run: python -m pip install --quiet "$TM_SDK_INSTALL"
+    - name: Run the quality gate
+      shell: bash
+      env:
+        TRACEMIND_API_KEY:  ${{ inputs.api-key }}
+        TRACEMIND_BASE_URL: ${{ inputs.base-url }}
+        TM_DATASET:   ${{ inputs.dataset }}
+        TM_COMMAND:   ${{ inputs.command }}
+        TM_FUNC:      ${{ inputs.func }}
+        TM_MIN:       ${{ inputs.min-pass-rate }}
+        TM_MAX_DROP:  ${{ inputs.max-drop }}
+        TM_BASELINE:  ${{ inputs.baseline }}
+        TM_CRITERIA:  ${{ inputs.criteria }}
+      run: |
+        # Inputs go through env vars, never straight into the shell line, so a pull
+        # request title or a dataset name cannot inject commands.
+        args=(--dataset "$TM_DATASET" --min-pass-rate "$TM_MIN" --criteria "$TM_CRITERIA")
+        if [ -n "$TM_COMMAND" ]; then args+=(--cmd "$TM_COMMAND"); fi
+        if [ -n "$TM_FUNC" ];    then args+=(--func "$TM_FUNC");   fi
+        if [ -n "$TM_MAX_DROP" ]; then args+=(--max-drop "$TM_MAX_DROP"); fi
+        if [ "$TM_BASELINE" = "true" ]; then args+=(--baseline); fi
+        tracemind ci "${args[@]}"

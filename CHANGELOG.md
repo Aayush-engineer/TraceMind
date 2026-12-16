@@ -3,6 +3,10 @@
 ## [Unreleased]
 
 ### Added
+- Regression gate: `tracemind ci --dataset X --cmd "..."` (or `--func pkg.mod:fn`) runs your app on a dataset, has TraceMind judge the answers and exits 0/1/2 (pass / quality failed / check could not run). Supports `--min-pass-rate`, `--max-drop` against a saved `--baseline`, a GitHub step summary and `--json-out`.
+- Root `action.yml` (composite GitHub Action) and `examples/github-actions/quality-gate.yml`.
+- `POST /api/datasets/from-traces` turns chosen, human-labelled or low-scoring traces into a regression dataset (deduplicated, tenant-scoped). Traces page buttons: ＋ ADD TO REGRESSION SET and FAILURES → REGRESSION SET.
+- `POST /api/evals/run` accepts `outputs` (answers produced by your own code), `baseline`, and no longer requires `project`; `GET /api/evals/baseline?dataset_name=` returns the latest baseline run.
 - Dashboard: 👍/👎 label buttons on every trace, a "TO LABEL" filter and a "Judge trust" card (kappa, pass/fail match, average error, judge bias) so you can see whether the automatic scores can be trusted. Trace lists now return `span_id` and `human_score`.
 - OpenTelemetry ingest: `POST /v1/traces` (also `/api/otlp/v1/traces`) accepts OTLP/HTTP JSON and protobuf, gzip or plain. Understands OTel GenAI, Vercel AI SDK, OpenInference and Traceloop attributes.
 - Human labels (`POST /api/labels/span/{span_id}`) and `GET /api/labels/judge-agreement` (mean error, bias with 95% interval, correlation, pass/fail agreement, Cohen's kappa, plain-language verdict).
@@ -10,6 +14,7 @@
 - Prices for gpt-oss (Groq) and Claude Haiku/Sonnet/Opus 5.5 and Fable 5.2, so costs no longer show $0.
 
 ### Changed
+- Eval run results include `judge_score` (the CLI read a field that was never returned) plus `name` and `git_commit`.
 - Default install no longer needs torch/sentence-transformers (about 1 GB less). A built-in hashing embedder is used unless `backend/requirements-ml.txt` is installed; Docker builds the ML image with `--build-arg WITH_ML=true`. Vector collections are suffixed per embedder so they are never mixed.
 
 ### Security

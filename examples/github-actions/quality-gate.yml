@@ -1,0 +1,33 @@
+# Copy to .github/workflows/quality-gate.yml in YOUR app's repository.
+#
+# Pull requests: fail if answer quality drops below 80%, or falls more than 5 points
+# below what main scored. Pushes to main: record the new baseline.
+#
+# One-time setup:
+#   1. Add repository secrets TRACEMIND_API_KEY and TRACEMIND_URL.
+#   2. In the TraceMind dashboard, open Traces and press "FAILURES -> REGRESSION SET".
+#   3. Replace the command below with how your app answers one question
+#      (the question arrives on stdin, print the answer to stdout).
+name: Quality gate
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Install your own app's dependencies here, for example:
+      # - run: pip install -r requirements.txt
+      - uses: Aayush-engineer/TraceMind@main
+        with:
+          dataset: regression
+          command: python answer.py
+          api-key: ${{ secrets.TRACEMIND_API_KEY }}
+          base-url: ${{ secrets.TRACEMIND_URL }}
+          min-pass-rate: "0.8"
+          max-drop: "0.05"
+          baseline: ${{ github.ref == 'refs/heads/main' }}
+          # Your app's own LLM key, if it needs one, goes in `env:` on this step.

@@ -49,8 +49,9 @@ const SpanRow = memo(function SpanRow({
 })
 
 // ─── Detail panel — memoized ─────────────────────────────────────────────────
-const DetailPanel = memo(function DetailPanel({ span, onClose, onLabel }: {
+const DetailPanel = memo(function DetailPanel({ span, onClose, onLabel, onRegression }: {
   span: Span; onClose: () => void; onLabel: (span: Span, label: "good" | "bad" | null) => void
+  onRegression: (span: Span) => void
 }) {
   const sc = scoreColor(span.score)
   const human = span.human_score
@@ -79,6 +80,10 @@ const DetailPanel = memo(function DetailPanel({ span, onClose, onLabel }: {
               style={{ flex: 1, padding: "6px", ...(human != null && human < 7 ? { background: "var(--rg)", color: "var(--r0)", borderColor: "var(--r0)" } : {}) }}>👎 BAD</button>
             {human != null && <button onClick={() => onLabel(span, null)} className="btn btn-ghost" style={{ padding: "6px 10px" }} title="Remove my label">✕</button>}
           </div>
+          <button onClick={() => onRegression(span)} className="btn btn-ghost" style={{ width: "100%", marginTop: "6px", padding: "6px" }}
+            title="Saves this input as a test case. `tracemind ci` re-runs it on every pull request.">
+            ＋ ADD TO REGRESSION SET
+          </button>
         </div>
         {[{ label: "INPUT", val: span.input || "—" }, { label: "OUTPUT", val: span.output || "—" }].map(f => (
           <div key={f.label} style={{ marginBottom: "10px" }}>
@@ -157,6 +162,30 @@ export default function Traces({ projectId, apiKey, apiUrl }: AppContext) {
     }
   }, [apiUrl, apiKey, toast])
 
+  const addToRegression = useCallback(async (body: Record<string, unknown>, empty: string) => {
+    try {
+      const res = await apiPost<{ added: number; skipped_duplicates: number; total_examples: number }>(
+        `${apiUrl}/api/datasets/from-traces`, apiKey, { name: "regression", ...body })
+      invalidateCache("/api/datasets")
+      if (res.added === 0) {
+        toast.show(res.skipped_duplicates > 0 ? "Already in the regression set." : empty, "info")
+      } else {
+        toast.show(`Added ${res.added} to the regression set (${res.total_examples} total). Run it in CI with: tracemind ci --dataset regression`, "success")
+      }
+    } catch (e) {
+      toast.show(`Could not update the regression set: ${e instanceof Error ? e.message : "unknown error"}`, "error")
+    }
+  }, [apiUrl, apiKey, toast])
+
+  const handleRegression = useCallback((span: Span) => {
+    addToRegression({ span_ids: [span.id] }, "Could not add this trace.")
+  }, [addToRegression])
+
+  const addFailures = useCallback(() => {
+    addToRegression({ human_labels: true, max_score: 5, limit: 100 },
+      "No failures found yet: label traces 👎, or wait for low judge scores.")
+  }, [addToRegression])
+
   const clearFilters = useCallback(() => { setSearch(""); setMinScore(0) }, [])
 
   return (
@@ -175,6 +204,10 @@ export default function Traces({ projectId, apiKey, apiUrl }: AppContext) {
           </button>
         ))}
         <div style={{ flex: 1 }}/>
+        <button onClick={addFailures} className="btn btn-ghost" style={{ padding: "5px 12px" }}
+          title="Saves every trace you labelled bad, or the judge scored 5 or lower, as test cases">
+          FAILURES → REGRESSION SET
+        </button>
         <button onClick={refetch} className="btn btn-ghost" style={{ padding: "5px 12px" }}>↻ REFRESH</button>
       </div>
 
@@ -221,7 +254,7 @@ export default function Traces({ projectId, apiKey, apiUrl }: AppContext) {
           )}
         </div>
 
-        {selected && <DetailPanel span={selected} onClose={handleClose} onLabel={handleLabel}/>}
+        {selected && <DetailPanel span={selected} onClose={handleClose} onLabel={handleLabel} onRegression={handleRegression}/>}
       </div>
     </div>
   )

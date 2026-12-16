@@ -22,7 +22,7 @@ router = APIRouter(dependencies=[Depends(get_current_project)])
 detector  = RegressionDetector()
 
 class RunEvalRequest(BaseModel):
-    project:        str
+    project:        Optional[str] = None   # ignored: the API key decides the project
     dataset_name:   str
     name:           Optional[str] = ""
     model:          str = "claude-haiku-4-5"
@@ -31,6 +31,15 @@ class RunEvalRequest(BaseModel):
     git_commit:     Optional[str] = None
     max_concurrent: int = 2
     webhook_url:    Optional[str] = None
+    # CI mode: the caller already ran its own app on the dataset and sends the
+    # answers back, keyed by example input. TraceMind only judges them.
+    outputs:        Optional[dict[str, str]] = None
+    # Mark this run as the reference for later `tracemind ci --max-drop` checks
+    # (usually runs on the main branch).
+    baseline:       bool = False
+
+MAX_SUBMITTED_OUTPUTS = 1000
+MAX_OUTPUT_CHARS      = 20_000
 
 @router.post("/run")
 @limiter.limit("10/minute")
@@ -51,6 +60,12 @@ async def start_eval_run(
         except UnsafeURL as exc:
             raise HTTPException(400, f"Invalid webhook_url: {exc}")
     req.max_concurrent = max(1, min(req.max_concurrent, 10))
+    if req.outputs is not None:
+        if req.webhook_url:
+            raise HTTPException(400, "Send either outputs or webhook_url, not both")
+        if len(req.outputs) > MAX_SUBMITTED_OUTPUTS:
+            raise HTTPException(413, f"At most {MAX_SUBMITTED_OUTPUTS} outputs per run")
+        req.outputs = {k: str(v)[:MAX_OUTPUT_CHARS] for k, v in req.outputs.items()}
 
     result = await db.execute(
         select(Dataset).where(
@@ -79,7 +94,9 @@ async def start_eval_run(
         config       = {
             "model":          req.model,
             "judge_criteria": req.judge_criteria,
-            "max_concurrent": req.max_concurrent
+            "max_concurrent": req.max_concurrent,
+            "mode":           "outputs" if req.outputs is not None else ("webhook" if req.webhook_url else "model"),
+            "baseline":       bool(req.baseline),
         }
     )
     db.add(run)
@@ -119,7 +136,14 @@ async def _execute_eval_run(run_id: str, examples: list, req: RunEvalRequest):
         run.started_at = datetime.utcnow()
         db.commit()
 
-        if req.webhook_url:
+        if req.outputs is not None:
+            submitted = req.outputs
+
+            def system_fn(input_text: str) -> str:
+                if input_text not in submitted:
+                    raise KeyError("no output was submitted for this example")
+                return submitted[input_text]
+        elif req.webhook_url:
             import httpx
             # run_case() calls system_fn in a worker thread, so this must be a
             # plain (sync) function; an `async def` here would hand the judge
@@ -186,6 +210,35 @@ async def _execute_eval_run(run_id: str, examples: list, req: RunEvalRequest):
     finally:
         db.close()
 
+@router.get("/baseline")
+async def get_baseline(dataset_name: str,
+                       project: Project = Depends(get_current_project),
+                       db: AsyncSession = Depends(get_db)):
+    """Latest completed run of this dataset that was marked baseline=true.
+
+    `tracemind ci --max-drop` compares a pull request against it."""
+    from sqlalchemy import select
+    ds = (await db.execute(
+        select(Dataset).where(Dataset.name == dataset_name, Dataset.project_id == project.id)
+        .order_by(Dataset.created_at.desc()).limit(1)
+    )).scalar_one_or_none()
+    if not ds:
+        raise HTTPException(404, f"Dataset '{dataset_name}' not found")
+    runs = (await db.execute(
+        select(EvalRun).where(EvalRun.dataset_id == ds.id, EvalRun.project_id == project.id,
+                              EvalRun.status == "completed")
+        .order_by(EvalRun.completed_at.desc()).limit(50)
+    )).scalars().all()
+    for r in runs:
+        if (r.config or {}).get("baseline") and r.pass_rate is not None:
+            return {"baseline": {
+                "run_id": r.id, "pass_rate": r.pass_rate, "avg_score": r.avg_score,
+                "git_commit": r.git_commit, "total": r.total_cases,
+                "completed_at": r.completed_at.isoformat() if r.completed_at else None,
+            }}
+    return {"baseline": None}
+
+
 @router.get("/{run_id}")
 async def get_eval_run(run_id: str, project: Project = Depends(get_current_project), db: AsyncSession = Depends(get_db)):
     from sqlalchemy import select
@@ -211,6 +264,8 @@ async def get_eval_run(run_id: str, project: Project = Depends(get_current_proje
 
     return {
         "run_id":               run.id,
+        "name":                 run.name,
+        "git_commit":           run.git_commit,
         "status":               run.status,
         "pass_rate":            run.pass_rate,
         "avg_score":            run.avg_score,
@@ -225,7 +280,7 @@ async def get_eval_run(run_id: str, project: Project = Depends(get_current_proje
         "passed":               run.passed_cases,
         "failed":               run.failed_cases,
         "results": [
-            {"input": r.input[:100], "score": r.judge_score,
+            {"input": r.input[:100], "score": r.judge_score, "judge_score": r.judge_score,
              "passed": r.passed, "reasoning": r.judge_reasoning[:150] if r.judge_reasoning else ""}
             for r in results
         ]

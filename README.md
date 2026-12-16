@@ -308,39 +308,36 @@ for case in result.results:
 
 ---
 
-## CI/CD Integration
+## Quality gate in CI
 
-Block deploys when quality drops below threshold:
+Stop a prompt or model change that makes answers worse before it ships.
+
+1. **Build a regression set from real failures.** In the dashboard open **Traces**, then press **＋ ADD TO REGRESSION SET** on one trace, or **FAILURES → REGRESSION SET** to save every trace you labelled 👎 (or the judge scored 5 or lower). Traces you labelled 👍 are added as known-good examples. Duplicates are skipped.
+2. **Run your real app on it** with one command. Your app gets each example on stdin and prints the answer:
+
+   ```bash
+   pip install "git+https://github.com/Aayush-engineer/TraceMind#subdirectory=sdk/python"
+   export TRACEMIND_API_KEY=ef_live_...  TRACEMIND_BASE_URL=http://localhost:8000
+   tracemind ci --dataset regression --cmd "python answer.py" --min-pass-rate 0.8
+   # or call a Python function:  --func myapp.agent:answer   (str -> str, sync or async)
+   ```
+
+   TraceMind's judge scores the answers. The command exits `0` if the gate passed, `1` if quality is too low and `2` if the check itself could not run (server unreachable, dataset missing), so you can decide whether an outage should block merges. In GitHub it also writes a summary to the run page.
+3. **Compare against main.** Run once on your main branch with `--baseline`, then use `--max-drop 0.05` on pull requests to fail when the pass rate falls more than 5 points below it.
+
+Examples your app crashes on count as failures. Use the ready-made action from [`examples/github-actions/quality-gate.yml`](examples/github-actions/quality-gate.yml):
 
 ```yaml
-# .github/workflows/eval-gate.yml
-name: Eval Gate
-on: [push]
-jobs:
-  eval:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: pip install tracemind-sdk && python scripts/run_evals.py
-        env:
-          TRACEMIND_API_KEY: ${{ secrets.TRACEMIND_API_KEY }}
+- uses: Aayush-engineer/TraceMind@main
+  with:
+    dataset: regression
+    command: python answer.py
+    api-key: ${{ secrets.TRACEMIND_API_KEY }}
+    base-url: ${{ secrets.TRACEMIND_URL }}
+    max-drop: "0.05"
 ```
 
-```python
-# scripts/run_evals.py
-import sys, os
-from tracemind import TraceMind
-
-tm     = TraceMind(api_key=os.environ["TRACEMIND_API_KEY"])
-result = tm.run_eval("production-golden-v1", function=agent.run)
-result.wait()
-
-if result.pass_rate < 0.80:
-    print(f"BLOCKING — pass rate {result.pass_rate:.0%} below 80%")
-    sys.exit(1)
-
-print(f"Passed — {result.pass_rate:.0%} pass rate")
-```
+The judge is an LLM, so a single run can wobble by a few points. Keep the minimum a bit below your normal score and check the judge against your own labels (see *Check that the judge agrees with you*).
 
 ---
 
