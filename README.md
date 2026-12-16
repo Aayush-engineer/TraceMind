@@ -164,6 +164,8 @@ database) are skipped; set `OTLP_KEEP_ALL=true` to keep everything.
 
 ### Check that the judge agrees with you
 
+In the dashboard, open **Traces**, click a trace and press 👍 or 👎; the **Overview** page shows a *Judge trust* card once you have about 30 labels. Or use the API:
+
 ```bash
 # thumbs or a 0-10 score on a trace
 curl -X POST http://localhost:8000/api/labels/span/<span_id> \

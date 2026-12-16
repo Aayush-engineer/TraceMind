@@ -53,6 +53,20 @@ export interface Span {
   input:       string
   output:      string
   has_error:   boolean
+  human_score?: number | null   // your label: 10 = good, 0 = bad
+}
+
+export interface JudgeAgreement {
+  n:                    number
+  mean_abs_error?:      number
+  within_2_points?:     number
+  judge_bias?:          number
+  judge_bias_ci95?:     [number, number]
+  correlation?:         number | null
+  pass_fail_agreement?: number
+  cohens_kappa?:        number | null
+  verdict?:             "too_few_labels" | "trustworthy" | "needs_attention"
+  advice?:              string
 }
 
 export interface Dataset {

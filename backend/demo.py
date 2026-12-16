@@ -81,7 +81,7 @@ def seed(reset: bool = False) -> tuple[str, str, int]:
             if rng.random() < 0.06:
                 spans.append(_span(project.id, ts, *GOOD[0][:2], 0, rng, error=True))
                 continue
-            if rng.random() < 0.22:           # refund questions
+            if rng.random() < (0.5 if recent else 0.22):   # refund questions: more of them, and failing, lately
                 if recent:
                     q, a, s = rng.choice(REFUND_BAD)
                 else:

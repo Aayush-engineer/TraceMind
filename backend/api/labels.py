@@ -11,7 +11,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.auth import get_current_project
@@ -48,7 +48,7 @@ async def label_span(span_id: str, req: LabelRequest,
                      db: AsyncSession = Depends(get_db)):
     score = _human_score(req)
     span = (await db.execute(
-        select(Span).where(Span.span_id == span_id, Span.project_id == project.id)
+        select(Span).where(or_(Span.span_id == span_id, Span.id == span_id), Span.project_id == project.id)
     )).scalar_one_or_none()
     if not span:
         raise HTTPException(404, "Span not found")
@@ -56,7 +56,10 @@ async def label_span(span_id: str, req: LabelRequest,
     meta["human"] = {"score": score, "note": req.note, "at": time.time()}
     span.span_metadata = meta               # reassign so SQLAlchemy sees the JSON change
     await db.commit()
-    return {"span_id": span_id, "human_score": score, "judge_score": span.judge_score}
+    scored = span.judge_score is not None and span.judge_score >= 0
+    return {"span_id": span_id, "human_score": score, "judge_score": span.judge_score,
+            # unscored spans (errors, backlog) only count once the judge has scored them
+            "counts_toward_agreement": scored}
 
 
 @router.delete("/span/{span_id}")
@@ -64,7 +67,7 @@ async def unlabel_span(span_id: str,
                        project: Project = Depends(get_current_project),
                        db: AsyncSession = Depends(get_db)):
     span = (await db.execute(
-        select(Span).where(Span.span_id == span_id, Span.project_id == project.id)
+        select(Span).where(or_(Span.span_id == span_id, Span.id == span_id), Span.project_id == project.id)
     )).scalar_one_or_none()
     if not span:
         raise HTTPException(404, "Span not found")

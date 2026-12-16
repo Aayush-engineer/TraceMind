@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- Dashboard: 👍/👎 label buttons on every trace, a "TO LABEL" filter and a "Judge trust" card (kappa, pass/fail match, average error, judge bias) so you can see whether the automatic scores can be trusted. Trace lists now return `span_id` and `human_score`.
 - OpenTelemetry ingest: `POST /v1/traces` (also `/api/otlp/v1/traces`) accepts OTLP/HTTP JSON and protobuf, gzip or plain. Understands OTel GenAI, Vercel AI SDK, OpenInference and Traceloop attributes.
 - Human labels (`POST /api/labels/span/{span_id}`) and `GET /api/labels/judge-agreement` (mean error, bias with 95% interval, correlation, pass/fail agreement, Cohen's kappa, plain-language verdict).
 - `python -m backend.demo` seeds a demo project so a fresh install shows data without an LLM key.
@@ -20,6 +21,7 @@
 - `POST /api/projects` rate-limited (10/hour/IP, `PROJECT_CREATE_LIMIT`).
 
 ### Fixed
+- The Traces page's ERRORS filter did nothing; it now shows only failed spans.
 - Evals with `webhook_url` passed a coroutine object to the judge instead of the agent's answer.
 - Regression alerts were never delivered to webhooks; there was no way to set a project's webhook. Added `PUT /api/projects/{id}/webhook`.
 - Regression checks mixed all projects together and filed every alert under the first project; now per project, de-duplicated (6h cooldown).
