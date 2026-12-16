@@ -18,7 +18,7 @@ from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from .core.limiter import limiter, rate_limit_exceeded_handler
 from .api import hallucination
-from .api import ab_testing
+from .api import ab_testing, replay
 from .api import otlp
 from .api import labels
 
@@ -133,6 +133,7 @@ app.include_router(agent.router,    prefix="/api/agent",    tags=["agent"])
 app.include_router(prompts.router)
 app.include_router(hallucination.router, prefix="/api/hallucination", tags=["hallucination"])
 app.include_router(ab_testing.router, prefix="/api/ab", tags=["ab-testing"])
+app.include_router(replay.router,     prefix="/api/replay", tags=["replay"])
 app.include_router(templates_router, prefix="/api")
 app.include_router(admin_router,     prefix="/api")
 

@@ -12,6 +12,7 @@ const NAV = [
   { path: "/traces",        label: "Traces",        code: "TRC", icon: "≋", group: "monitor"  },
   { path: "/evals",         label: "Evals",         code: "EVL", icon: "◆", group: "evaluate" },
   { path: "/playground",    label: "Playground",    code: "PLY", icon: "⬡", group: "evaluate" },
+  { path: "/replay",        label: "Replay",        code: "RPL", icon: "↻", group: "evaluate" },
   { path: "/hallucination", label: "Hallucination", code: "HAL", icon: "⊛", group: "evaluate" },
   { path: "/datasets",      label: "Datasets",      code: "DAT", icon: "⊟", group: "data"     },
 ]

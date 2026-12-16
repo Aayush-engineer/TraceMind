@@ -13,6 +13,7 @@ const Datasets      = lazy(() => import("./pages/Datasets"))
 const Live          = lazy(() => import("./pages/Live"))
 const Playground    = lazy(() => import("./pages/Playground"))
 const Hallucination = lazy(() => import("./pages/Hallucination"))
+const Replay        = lazy(() => import("./pages/Replay"))
 
 // ─── Env var — MUST be set in Vercel project settings ───────────────────────
 // Vite replaces import.meta.env.* at build time.
@@ -300,6 +301,7 @@ export default function App() {
               <Route path="/live"          element={<Suspense fallback={<PageFallback/>}><Live          {...ctx}/></Suspense>}/>
               <Route path="/playground"    element={<Suspense fallback={<PageFallback/>}><Playground    {...ctx}/></Suspense>}/>
               <Route path="/hallucination" element={<Suspense fallback={<PageFallback/>}><Hallucination {...ctx}/></Suspense>}/>
+              <Route path="/replay"        element={<Suspense fallback={<PageFallback/>}><Replay        {...ctx}/></Suspense>}/>
               <Route path="*"              element={<Navigate to="/" replace/>}/>
             </Routes>
           </Layout>

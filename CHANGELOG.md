@@ -3,6 +3,8 @@
 ## [Unreleased]
 
 ### Added
+- Replay: `tracemind replay --model provider/model` (and a **Replay** dashboard page, `POST /api/replay/run`, `GET /api/replay/{id}`) re-runs sampled production traces on a candidate model, judges old and new answers together and reports a paired quality comparison with a 95% interval, pass rates, estimated cost per 1,000 requests, latency and the examples that got worse. Runs are stored in `ab_test_runs` (no migration) and hidden from `/api/ab`.
+- LLM calls can be pinned to one provider (`chat(..., provider="anthropic")`) with no fallback.
 - Regression gate: `tracemind ci --dataset X --cmd "..."` (or `--func pkg.mod:fn`) runs your app on a dataset, has TraceMind judge the answers and exits 0/1/2 (pass / quality failed / check could not run). Supports `--min-pass-rate`, `--max-drop` against a saved `--baseline`, a GitHub step summary and `--json-out`.
 - Root `action.yml` (composite GitHub Action) and `examples/github-actions/quality-gate.yml`.
 - `POST /api/datasets/from-traces` turns chosen, human-labelled or low-scoring traces into a regression dataset (deduplicated, tenant-scoped). Traces page buttons: ＋ ADD TO REGRESSION SET and FAILURES → REGRESSION SET.

@@ -208,10 +208,21 @@ class _ProviderChain:
         self._breakers  = {p.name: _CircuitBreaker() for p in available}
         logger.info("LLM provider chain: %s", " → ".join(p.name for p in available))
 
+    def has_provider(self, name: str) -> bool:
+        return any(p.name == name for p in self._providers)
+
     def complete(self, messages: list[dict], system: str = "", model: str = "fast",
-                max_tokens: int = 500, json_mode: bool = False) -> str:
+                max_tokens: int = 500, json_mode: bool = False,
+                provider: Optional[str] = None) -> str:
         last_error: Optional[Exception] = None
-        for provider in self._providers:
+        providers = self._providers
+        if provider is not None:
+            # Pinned provider: never fall back to another one, so a replay or
+            # comparison really measures the model that was asked for.
+            providers = [p for p in self._providers if p.name == provider]
+            if not providers:
+                raise RuntimeError(f"Provider '{provider}' is not configured (no API key set)")
+        for provider in providers:
             breaker = self._breakers[provider.name]
             if breaker.is_open:
                 continue
@@ -244,9 +255,19 @@ def _get_chain() -> _ProviderChain:
 
 
 def chat(messages: list[dict], system: str = "", model: str = "fast",
-         max_tokens: int = 500, json_mode: bool = False) -> str:
+         max_tokens: int = 500, json_mode: bool = False,
+         provider: Optional[str] = None) -> str:
     return _get_chain().complete(messages=messages, system=system, model=model,
-                                  max_tokens=max_tokens, json_mode=json_mode)
+                                  max_tokens=max_tokens, json_mode=json_mode,
+                                  provider=provider)
+
+
+def provider_available(name: str) -> bool:
+    """True if `name` (groq / openai / anthropic) has an API key configured."""
+    try:
+        return _get_chain().has_provider(name)
+    except RuntimeError:          # no provider configured at all
+        return False
 
 
 

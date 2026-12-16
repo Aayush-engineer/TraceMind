@@ -186,3 +186,51 @@ def test_cli_requires_exactly_one_app_option(monkeypatch, cli_env):
     assert r.exit_code == 2
     r = _run(monkeypatch, fake_server(), "-d", "regression", "--cmd", "x", "--func", "a:b")
     assert r.exit_code == 2
+
+
+# ── tracemind replay ─────────────────────────────────────────────────────────
+
+def _replay_server(status="completed", verdict_status="safe", post_status=200):
+    report = {
+        "summary": {"avg_orig": 8.0, "avg_cand": 7.9, "better": 2, "same": 26, "worse": 2,
+                    "pass_rate_orig": 0.9, "pass_rate_cand": 0.9},
+        "cost": {"candidate_per_1k": 0.5, "original_per_1k": 3.0},
+        "latency_ms": {"original_avg": 900, "candidate_avg": 400},
+        "verdict": {"status": verdict_status, "text": "The candidate is not worse."},
+        "worst": [{"orig": 9, "cand": 4, "input": "refund?", "original_output": "30 days", "candidate_output": "idk"}],
+        "errors": 0,
+    }
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/replay/run":
+            if post_status != 200:
+                return httpx.Response(post_status, json={"detail": "No API key for 'groq'"})
+            return httpx.Response(200, json={"replay_id": "rp_1", "total": 30})
+        if req.url.path == "/api/replay/rp_1":
+            return httpx.Response(200, json={"status": status, "progress": {"done": 30, "total": 30},
+                                             "report": report if status == "completed" else None,
+                                             "error": "boom" if status == "failed" else None})
+        return httpx.Response(404, json={})
+    return httpx.Client(base_url="http://tm.test", transport=httpx.MockTransport(handler))
+
+
+def test_cli_replay_prints_report(monkeypatch, cli_env):
+    monkeypatch.setattr(cli_main, "_client", lambda cfg: _replay_server())
+    r = CliRunner().invoke(cli_main.cli, ["replay", "-m", "groq/openai/gpt-oss-20b"])
+    assert r.exit_code == 0, r.output
+    assert "not worse" in r.output and "$3.00 -> $0.50" in r.output and "900ms -> 400ms" in r.output
+    assert "refund?" in r.output
+
+
+def test_cli_replay_fail_if_worse_and_errors(monkeypatch, cli_env):
+    monkeypatch.setattr(cli_main, "_client", lambda cfg: _replay_server(verdict_status="worse"))
+    assert CliRunner().invoke(cli_main.cli, ["replay", "-m", "groq/x", "--fail-if-worse"]).exit_code == 1
+    assert CliRunner().invoke(cli_main.cli, ["replay", "-m", "groq/x"]).exit_code == 0
+
+    monkeypatch.setattr(cli_main, "_client", lambda cfg: _replay_server(status="failed"))
+    r = CliRunner().invoke(cli_main.cli, ["replay", "-m", "groq/x"])
+    assert r.exit_code == 2 and "boom" in r.output
+
+    monkeypatch.setattr(cli_main, "_client", lambda cfg: _replay_server(post_status=400))
+    r = CliRunner().invoke(cli_main.cli, ["replay", "-m", "groq/x"])
+    assert r.exit_code == 2 and "No API key" in r.output

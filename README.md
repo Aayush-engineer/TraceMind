@@ -339,6 +339,21 @@ Examples your app crashes on count as failures. Use the ready-made action from [
 
 The judge is an LLM, so a single run can wobble by a few points. Keep the minimum a bit below your normal score and check the judge against your own labels (see *Check that the judge agrees with you*).
 
+## Is it safe to switch models? (Replay)
+
+Cheaper or newer model on the table? Re-run your real traffic on it before you switch:
+
+```bash
+tracemind replay --model groq/openai/gpt-oss-20b --samples 30 --hours 168
+```
+
+TraceMind samples recent successful traces, has the candidate answer the same inputs, and has the judge score the **old and the new answer in the same run** (so a change in the judge cannot be mistaken for a change in the model). You get a verdict (`safe`, `better`, `worse`, `inconclusive`), the quality change with a 95% range, pass rates, estimated cost per 1,000 requests, latency and the questions that got worse. The same thing is on the **Replay** page of the dashboard. `--fail-if-worse` exits 1 when the candidate is clearly worse.
+
+- The server needs an API key for the candidate's provider (`GROQ_API_KEY`, `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`). The candidate is called directly, with no fallback to another model.
+- Only the recorded input is replayed, as one user message. If your app adds a system prompt, history or retrieved context, pass `--system` or treat the result as a rough guide.
+- Candidate cost is an estimate (about 4 characters per token); prices live in `backend/core/cost_tracker.py` and can be overridden with `MODEL_PRICES_JSON`.
+- The sampled inputs and outputs are sent to the candidate's provider and to the judge.
+
 ---
 
 ## Architecture

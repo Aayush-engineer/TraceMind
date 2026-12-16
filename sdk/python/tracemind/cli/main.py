@@ -310,6 +310,78 @@ def ci(dataset, app_cmd, app_func, min_pass_rate, max_drop, baseline, criteria,
     sys.exit(gate.EXIT_OK if res.passed else gate.EXIT_QUALITY)
 
 
+
+@cli.command("replay")
+@click.option("--model", "-m", required=True, help="Candidate as provider/model, e.g. groq/openai/gpt-oss-20b")
+@click.option("--samples", "-n", default=30, show_default=True, type=int, help="Production traces to replay (max 50)")
+@click.option("--hours", default=168, show_default=True, type=int, help="Sample from the last N hours")
+@click.option("--span-name", default=None, help="Only replay spans with this name")
+@click.option("--system", default="", help="System prompt your app uses, if any")
+@click.option("--fail-if-worse", is_flag=True, help="Exit 1 when the candidate is clearly worse")
+@click.option("--timeout", default=900.0, show_default=True, type=float, help="Seconds to wait")
+def replay(model, samples, hours, span_name, system, fail_if_worse, timeout) -> None:
+    """Replay real production traces on another model: is it safe to switch?
+
+    The server answers each sampled input with the candidate, has the judge score
+    the old and the new answer, and reports the quality change, cost and the examples
+    that got worse. The server needs an API key for the candidate's provider.
+    """
+    import time as _time
+
+    cfg = _get_config()
+    body = {"model": model, "samples": samples, "since_hours": hours, "system": system}
+    if span_name:
+        body["span_name"] = span_name
+    try:
+        with _client(cfg) as client:
+            r = client.post("/api/replay/run", json=body)
+            if r.status_code >= 400:
+                click.echo(f"Error: {r.json().get('detail', r.text)}", err=True)
+                sys.exit(2)
+            rid, total = r.json()["replay_id"], r.json()["total"]
+            click.echo(f"Replaying {total} traces on {model} ...")
+            deadline, last = _time.time() + timeout, -1
+            while _time.time() < deadline:
+                d = client.get(f"/api/replay/{rid}").json()
+                done = (d.get("progress") or {}).get("done")
+                if done is not None and done != last:
+                    click.echo(f"  {done}/{total}")
+                    last = done
+                if d["status"] == "completed":
+                    break
+                if d["status"] == "failed":
+                    click.echo(f"Replay failed: {d.get('error')}", err=True)
+                    sys.exit(2)
+                _time.sleep(3)
+            else:
+                click.echo("Timed out waiting for the replay", err=True)
+                sys.exit(2)
+    except httpx.HTTPError as exc:
+        click.echo(f"Could not reach TraceMind at {cfg['base_url']}: {exc}", err=True)
+        sys.exit(2)
+
+    rep = d["report"]
+    s, c, v = rep["summary"], rep["cost"], rep["verdict"]
+    click.echo(f"\n{v['text']}\n")
+    click.echo(f"  Score      {s['avg_orig']:.1f} -> {s['avg_cand']:.1f} / 10   ({s['better']} better, {s['same']} same, {s['worse']} worse)")
+    click.echo(f"  Pass rate  {s['pass_rate_orig']:.0%} -> {s['pass_rate_cand']:.0%}")
+    if c.get("candidate_per_1k") is not None:
+        was = f"${c['original_per_1k']:.2f}" if c.get("original_per_1k") is not None else "unknown"
+        click.echo(f"  Cost/1k    {was} -> ${c['candidate_per_1k']:.2f} (estimate)")
+    else:
+        click.echo("  Cost/1k    unknown (no price for this model; set MODEL_PRICES_JSON)")
+    lat = rep["latency_ms"]
+    if lat.get("original_avg") and lat.get("candidate_avg"):
+        click.echo(f"  Latency    {lat['original_avg']:.0f}ms -> {lat['candidate_avg']:.0f}ms")
+    if rep.get("errors"):
+        click.echo(f"  {rep['errors']} trace(s) could not be replayed: {rep.get('first_error')}")
+    for w in rep["worst"][:3]:
+        click.echo(f"\n  Worse ({w['orig']:.0f} -> {w['cand']:.0f}): {w['input'][:100]!r}")
+        click.echo(f"    before: {w['original_output'][:100]!r}")
+        click.echo(f"    after:  {w['candidate_output'][:100]!r}")
+    sys.exit(1 if fail_if_worse and v["status"] == "worse" else 0)
+
+
 @cli.group()
 def agent() -> None:
     pass
