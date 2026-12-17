@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 class SpanPayload(BaseModel):
     span_id:     str
     trace_id:    str
-    project:     str
+    project:     str       = ""      # optional: the API key decides the project
     name:        str
     input:       str       = ""
     output:      str       = ""
@@ -149,10 +149,11 @@ async def ingest_spans(
     if len(payload.spans) > MAX_BATCH_SPANS:
         raise HTTPException(413, f"Batch too large: max {MAX_BATCH_SPANS} spans per request")
 
-    # The API key decides which project receives the data. A span naming a
-    # different project is rejected, never silently written somewhere else.
+    # The API key decides which project receives the data. A span that names a
+    # different project is rejected, never silently written somewhere else; a span
+    # that names none goes to the key's project (SDKs do not need to know the name).
     for span_data in payload.spans:
-        if span_data.project not in (project.name, project.id):
+        if span_data.project and span_data.project not in (project.name, project.id):
             raise HTTPException(
                 403,
                 f"Span targets project '{span_data.project}' but this API key "

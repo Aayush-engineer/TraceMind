@@ -207,7 +207,8 @@ addresses are rejected unless `ALLOW_PRIVATE_WEBHOOKS=true`.
 ### Python
 
 ```bash
-pip install tracemind-sdk
+# Not on PyPI yet: install from this repository
+pip install "git+https://github.com/Aayush-engineer/TraceMind#subdirectory=sdk/python"
 ```
 
 ```python
@@ -216,8 +217,13 @@ from tracemind import TraceMind
 tm = TraceMind(
     api_key  = "ef_live_...",
     project  = "my-agent",
-    base_url = "https://tracemind.onrender.com"
+    base_url = "http://localhost:8000"     # or set TRACEMIND_BASE_URL; this is the default
 )
+```
+
+The SDK sends data only to the server you point it at: with no `base_url` it uses `http://localhost:8000`, never a hosted service.
+
+```python
 
 # Option 1: Decorator — automatic tracing
 @tm.trace("llm_call")
@@ -249,27 +255,35 @@ tm.flush()  # call on app shutdown
 
 ### TypeScript / Node.js
 
+Works on Node 18+ with both `import` and `require`. Not on npm yet, so build it from this repository
+(see [`sdk/typescript/README.md`](sdk/typescript/README.md) for the 2-minute quickstart):
+
 ```bash
-npm install tracemind-sdk
+cd sdk/typescript && npm install && npm run build
+cd ../../examples/node-quickstart && npm install        # links the SDK you just built
+export TRACEMIND_API_KEY=ef_live_...                     # from `python -m backend.demo`
+node quickstart.mjs
 ```
 
 ```typescript
 import TraceMind from 'tracemind-sdk'
 
-const tm = new TraceMind({
-  apiKey:  'ef_live_...',
-  project: 'my-agent',
-  baseUrl: 'https://tracemind.onrender.com'
-})
+const tm = new TraceMind()   // reads TRACEMIND_API_KEY and TRACEMIND_BASE_URL (default http://localhost:8000)
 
-// Wrap any async function
-const tracedHandler = tm.trace('support_handler', async (ticket: string) => {
-  return await yourAgent.run(ticket)
-})
+// Wrap any async function: the argument is the input, the result is the output
+const answer = tm.trace('support_handler', async (ticket: string) => yourAgent.run(ticket))
 
-// Manual log
-tm.log({ name: 'llm_call', input: userMessage, output: aiResponse })
+// Or trace every call of an OpenAI-compatible client (OpenAI, Groq, ...), streaming included
+const openai = tm.wrapOpenAI(new OpenAI())
+
+// Or log a result you already have
+tm.log({ name: 'llm_call', input: userMessage, output: aiResponse, score: 9 })
+
+await tm.shutdown()          // sends what is still buffered
 ```
+
+Using the Vercel AI SDK or any OpenTelemetry setup instead? Point its OTLP exporter at `POST /v1/traces`
+(see *Send traces from any language*).
 
 ---
 
@@ -697,8 +711,8 @@ tracemind/
 │       ├── components/     # Layout, Toast, ErrorBoundary, Skeleton
 │       └── App.tsx          # Router, auth, providers
 ├── sdk/
-│   ├── python/              # pip install tracemind-sdk
-│   └── typescript/          # npm install tracemind-sdk
+│   ├── python/              # Python SDK + `tracemind` CLI (ci, replay, eval)
+│   └── typescript/          # Node/TypeScript SDK (ESM + CommonJS)
 ├── .github/
 │   ├── workflows/test.yml   # CI — runs test suite on push
 │   └── ISSUE_TEMPLATE/      # Bug report + feature request

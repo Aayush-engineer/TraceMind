@@ -1,0 +1,12 @@
+{
+  "name": "tracemind-node-quickstart",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node quickstart.mjs",
+    "openai": "node openai.mjs"
+  },
+  "dependencies": {
+    "tracemind-sdk": "file:../../sdk/typescript"
+  }
+}

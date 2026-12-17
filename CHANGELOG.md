@@ -3,6 +3,8 @@
 ## [Unreleased]
 
 ### Added
+- TypeScript SDK 0.4.0, fixed and tested (18 tests against a real HTTP server): builds for both `import` and `require` (Node 18+), configures itself from `TRACEMIND_API_KEY` / `TRACEMIND_BASE_URL`, `project` is optional, `wrapOpenAI()` supports streaming and any OpenAI-compatible client (`{ provider: 'groq' }`), `shutdown()` for serverless and scripts. Runnable examples in `examples/node-quickstart`.
+- CI workflow `sdk-typescript.yml` runs the SDK tests on Node 18, 20 and 22.
 - Replay: `tracemind replay --model provider/model` (and a **Replay** dashboard page, `POST /api/replay/run`, `GET /api/replay/{id}`) re-runs sampled production traces on a candidate model, judges old and new answers together and reports a paired quality comparison with a 95% interval, pass rates, estimated cost per 1,000 requests, latency and the examples that got worse. Runs are stored in `ab_test_runs` (no migration) and hidden from `/api/ab`.
 - LLM calls can be pinned to one provider (`chat(..., provider="anthropic")`) with no fallback.
 - Regression gate: `tracemind ci --dataset X --cmd "..."` (or `--func pkg.mod:fn`) runs your app on a dataset, has TraceMind judge the answers and exits 0/1/2 (pass / quality failed / check could not run). Supports `--min-pass-rate`, `--max-drop` against a saved `--baseline`, a GitHub step summary and `--json-out`.
@@ -16,8 +18,16 @@
 - Prices for gpt-oss (Groq) and Claude Haiku/Sonnet/Opus 5.5 and Fable 5.2, so costs no longer show $0.
 
 ### Changed
+- **SDKs no longer default to the author's hosted demo server.** Python SDK, CLI, `tracemind.auto()` and the TypeScript SDK now send data to `http://localhost:8000` unless you set `TRACEMIND_BASE_URL` or pass `base_url`.
+- A span's `project` field is now optional: the API key decides the project. A span naming a different project is still rejected with 403.
 - Eval run results include `judge_score` (the CLI read a field that was never returned) plus `name` and `git_commit`.
 - Default install no longer needs torch/sentence-transformers (about 1 GB less). A built-in hashing embedder is used unless `backend/requirements-ml.txt` is installed; Docker builds the ML image with `--build-arg WITH_ML=true`. Vector collections are suffixed per embedder so they are never mixed.
+
+### Fixed (TypeScript SDK)
+- Scores set with `log({ score })` and `span().score()` were sent where the server does not read them; token counts and costs from `wrapOpenAI` used names the server ignores, so cost always showed $0.
+- Spans were lost whenever a flush failed; they are now kept (bounded) and retried.
+- A script using the SDK never exited (the flush timer kept it alive), and a `SIGTERM` handler stopped the process from exiting on termination.
+- The package could not be loaded on Node 18 and 20 (ES module output without a module type); it now ships separate ESM and CommonJS builds.
 
 ### Security
 - Trace ingestion now trusts the API key, not the `project` field in the payload (a key could write spans into any project).

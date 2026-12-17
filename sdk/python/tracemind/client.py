@@ -250,7 +250,7 @@ class TraceMind:
         self,
         api_key:                str,
         project:                str,
-        base_url:               str   = "https://tracemind.onrender.com",
+        base_url:               str   = None,
         batch_size:             int   = 20,
         flush_interval:         float = 5.0,
         timeout:                float = 10.0,
@@ -267,7 +267,9 @@ class TraceMind:
 
         self.api_key  = api_key
         self.project  = project
-        self.base_url = base_url.rstrip("/")
+        from ._config import default_base_url
+        self.base_url = (base_url or default_base_url()).rstrip("/")
+        base_url      = self.base_url
         self._debug   = debug
         self._dev_mode:    bool  = False
         self._threshold:   float = 7.0

@@ -1,23 +1,60 @@
 {
   "name": "tracemind-sdk",
-  "version": "0.3.0",
-  "description": "TraceMind TypeScript SDK — production-grade LLM observability",
-  "main": "dist/index.js",
-  "types": "dist/index.d.ts",
-  "files": ["dist"],
+  "version": "0.4.0",
+  "description": "TraceMind TypeScript SDK: trace LLM calls, score them automatically and catch quality regressions",
+  "main": "./dist/cjs/index.js",
+  "types": "./dist/esm/index.d.ts",
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "scripts": {
-    "build":   "tsc",
-    "dev":     "tsc --watch",
-    "clean":   "rm -rf dist",
-    "prepublishOnly": "npm run clean && npm run build"
+    "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
+    "build": "npm run clean && tsc -p tsconfig.json && tsc -p tsconfig.cjs.json && node scripts/mark-module-types.cjs",
+    "dev": "tsc --watch",
+    "test": "npm run build && node --test tests/sdk.test.mjs",
+    "prepublishOnly": "npm test"
   },
-  "keywords": ["llm", "observability", "eval", "tracemind", "ai"],
+  "keywords": [
+    "llm",
+    "observability",
+    "evals",
+    "tracing",
+    "openai",
+    "opentelemetry",
+    "tracemind",
+    "ai"
+  ],
   "license": "MIT",
   "devDependencies": {
     "@types/node": "^20.0.0",
-    "typescript":  "^5.0.0"
+    "typescript": "^5.0.0"
   },
   "engines": {
     "node": ">=18.0.0"
+  },
+  "module": "./dist/esm/index.js",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/esm/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "sideEffects": false,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Aayush-engineer/TraceMind.git",
+    "directory": "sdk/typescript"
+  },
+  "homepage": "https://github.com/Aayush-engineer/TraceMind#readme",
+  "bugs": {
+    "url": "https://github.com/Aayush-engineer/TraceMind/issues"
   }
 }

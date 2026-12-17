@@ -1,8 +1,15 @@
 export interface TraceMindConfig {
-  apiKey:               string
-  project:              string
+  /** Defaults to the TRACEMIND_API_KEY environment variable. */
+  apiKey?:              string
+  /** Optional. The API key decides the project; if you set a name it must match that project. Defaults to TRACEMIND_PROJECT. */
+  project?:             string
+  /** Defaults to TRACEMIND_BASE_URL, then http://localhost:8000. */
   baseUrl?:             string
   batchSize?:           number
+  /** Most spans kept in memory while the server is unreachable (oldest dropped first). Default 1000. */
+  maxBuffer?:           number
+  /** Also flush on SIGTERM/SIGINT (off by default: adding signal handlers changes how your app exits). */
+  flushOnSignals?:      boolean
   flushIntervalMs?:     number
   timeoutMs?:           number
   debug?:               boolean
@@ -22,8 +29,9 @@ export interface Span {
   error?:      string
   duration_ms: number
   status:      'success' | 'error'
+  /** 0-10 scores you computed yourself, e.g. { overall: 8 }. A span with a score is not auto-judged. */
+  scores?:     Record<string, number>
   metadata?:   Record<string, unknown>
-  cost_usd?:   number
   tags?:       string[]
   timestamp:   number
 }
@@ -88,29 +96,6 @@ class PIIRedactor {
     }
     return text
   }
-}
-
-// ─── OpenAI Integration ──────────────────────────────────────────────────────
-
-const OPENAI_COSTS: Record<string, { input: number; output: number }> = {
-  'gpt-4o':        { input: 5.00,  output: 15.00 },
-  'gpt-4o-mini':   { input: 0.15,  output: 0.60  },
-  'gpt-4-turbo':   { input: 10.00, output: 30.00 },
-  'gpt-4':         { input: 30.00, output: 60.00 },
-  'gpt-3.5-turbo': { input: 0.50,  output: 1.50  },
-  'o1':            { input: 15.00, output: 60.00 },
-  'o1-mini':       { input: 3.00,  output: 12.00 },
-  'o3-mini':       { input: 1.10,  output: 4.40  },
-}
-
-function estimateCost(model: string, inputTokens: number, outputTokens: number): number {
-  for (const [key, costs] of Object.entries(OPENAI_COSTS)) {
-    if (model.startsWith(key)) {
-      return (inputTokens * costs.input / 1_000_000) +
-             (outputTokens * costs.output / 1_000_000)
-    }
-  }
-  return 0
 }
 
 // ─── DatasetBuilder ───────────────────────────────────────────────────────────
@@ -275,11 +260,12 @@ export class SpanContext {
       project:     this.tm.project,
       name:        this.name,
       input:       JSON.stringify(this.inputData).slice(0, 2000),
-      output:      String(this.output ?? '').slice(0, 2000),
+      output:      (typeof this.output === 'string' ? this.output : safeStringify(this.output ?? '')).slice(0, 2000),
       error:       this.error,
       duration_ms: duration,
       status:      this.error ? 'error' : 'success',
-      metadata:    { ...this.metadata, scores: this.scores },
+      scores:      Object.keys(this.scores).length ? this.scores : undefined,
+      metadata:    this.metadata,
       timestamp:   this.t0 / 1000,
     })
   }
@@ -345,6 +331,13 @@ export class StreamSpanContext {
 
 // ─── TraceMind Core ───────────────────────────────────────────────────────────
 
+const SDK_VERSION = '0.4.0'
+const LOCAL_URL   = 'http://localhost:8000'
+
+function env(name: string): string | undefined {
+  return typeof process !== 'undefined' ? process.env?.[name] : undefined
+}
+
 export class TraceMind {
   readonly project:  string
   readonly apiKey:   string
@@ -352,20 +345,30 @@ export class TraceMind {
 
   private buffer:    Span[] = []
   private flushTimer: ReturnType<typeof setInterval> | null = null
+  private flushing:  Promise<void> = Promise.resolve()
   private redactor:  PIIRedactor | null
+  private warnedAuth = false
+  private exitHandler: (() => void) | null = null
   private readonly batchSize:   number
+  private readonly maxBuffer:   number
   private readonly debug:       boolean
   private readonly maskInputs:  boolean
   private readonly maskOutputs: boolean
 
-  constructor(config: TraceMindConfig) {
-    if (!config.apiKey)   throw new Error('apiKey is required')
-    if (!config.project)  throw new Error('project is required')
+  constructor(config: TraceMindConfig = {}) {
+    const apiKey = config.apiKey ?? env('TRACEMIND_API_KEY')
+    if (!apiKey) {
+      throw new Error(
+        'TraceMind needs an API key: pass { apiKey } or set TRACEMIND_API_KEY. ' +
+        'Create one with POST /api/projects or `python -m backend.demo`.')
+    }
 
-    this.project     = config.project
-    this.apiKey      = config.apiKey
-    this.baseUrl     = (config.baseUrl ?? 'https://tracemind.onrender.com').replace(/\/$/, '')
+    this.apiKey      = apiKey
+    this.project     = config.project ?? env('TRACEMIND_PROJECT') ?? ''
+    // Nothing leaves your machine unless you point the SDK at a server.
+    this.baseUrl     = (config.baseUrl ?? env('TRACEMIND_BASE_URL') ?? LOCAL_URL).replace(/\/+$/, '')
     this.batchSize   = config.batchSize      ?? 20
+    this.maxBuffer   = config.maxBuffer      ?? 1000
     this.debug       = config.debug          ?? false
     this.maskInputs  = config.maskInputs     ?? false
     this.maskOutputs = config.maskOutputs    ?? false
@@ -374,75 +377,121 @@ export class TraceMind {
       : null
 
     const intervalMs = config.flushIntervalMs ?? 5_000
-    this.flushTimer  = setInterval(() => this._flush(), intervalMs)
+    this.flushTimer  = setInterval(() => { void this._flush() }, intervalMs)
+    // Never keep a script alive just because TraceMind is loaded.
+    ;(this.flushTimer as { unref?: () => void }).unref?.()
 
-    if (typeof process !== 'undefined' && process.on) {
-      process.on('exit',    () => this.close())
-      process.on('SIGTERM', () => this.close())
+    if (typeof process !== 'undefined' && typeof process.on === 'function') {
+      // Fires when the event loop drains, so the pending flush can still finish. Only once:
+      // if the server is down the flush fails, and flushing again on every beforeExit
+      // would keep the process alive forever.
+      this.exitHandler = () => { void this._flush() }
+      process.once('beforeExit', this.exitHandler)
+      if (config.flushOnSignals) {
+        for (const sig of ['SIGTERM', 'SIGINT'] as const) {
+          process.once(sig, () => {
+            this.shutdown().finally(() => process.kill(process.pid, sig))
+          })
+        }
+      }
     }
   }
 
   // ── Integration helpers ──────────────────────────────────────────────────
 
-  wrapOpenAI<T extends object>(client: T): T {
-    const tm = this
+  /**
+   * Trace every `client.chat.completions.create()` call. Works with the OpenAI SDK and
+   * any client with the same shape (Groq, Together, OpenRouter, vLLM, ...): pass
+   * `{ provider: 'groq' }` so costs use that provider's prices. Streaming is supported;
+   * token counts then need `stream_options: { include_usage: true }`.
+   */
+  wrapOpenAI<T extends object>(client: T, options: { provider?: string } = {}): T {
+    const tm       = this
+    const provider = options.provider ?? 'openai'
     const originalChat = (client as any).chat
 
+    const record = (p: {
+      spanId: string; traceId: string; t0: number; model: string; input: string;
+      output: string; usage?: any; error?: unknown; streaming?: boolean
+    }) => {
+      const inputTokens  = Number(p.usage?.prompt_tokens     ?? 0)
+      const outputTokens = Number(p.usage?.completion_tokens ?? 0)
+      tm._bufferSpan({
+        span_id:     p.spanId,
+        trace_id:    p.traceId,
+        project:     tm.project,
+        name:        `${provider}/${p.model}`,
+        input:       p.input.slice(0, 2000),
+        output:      p.output.slice(0, 2000),
+        error:       p.error ? String((p.error as any)?.message ?? p.error).slice(0, 500) : '',
+        duration_ms: Date.now() - p.t0,
+        status:      p.error ? 'error' : 'success',
+        // snake_case names are what the server reads to compute cost
+        metadata: {
+          model: p.model, provider,
+          input_tokens: inputTokens, output_tokens: outputTokens,
+          ...(p.streaming ? { streaming: true } : {}),
+        },
+        tags:      [provider, p.model],
+        timestamp: p.t0 / 1000,
+      })
+    }
+
     const wrappedCompletions = {
-      create: async (params: any) => {
+      create: async (params: any, ...rest: any[]) => {
         const t0      = Date.now()
         const spanId  = randomId()
         const traceId = randomId()
-        const model   = params.model ?? 'unknown'
+        const model   = params?.model ?? 'unknown'
 
-        const lastUser = [...(params.messages ?? [])].reverse()
+        const lastUser = [...(params?.messages ?? [])].reverse()
           .find((m: any) => m.role === 'user')
-        const inputText = typeof lastUser?.content === 'string'
+        const input = typeof lastUser?.content === 'string'
           ? lastUser.content
-          : JSON.stringify(lastUser?.content ?? '')
+          : safeStringify(lastUser?.content ?? '')
+        const base = { spanId, traceId, t0, model, input }
 
+        let response: any
         try {
-          const response = await originalChat.completions.create(params)
-          const duration = Date.now() - t0
-
-          const outputText  = response.choices?.[0]?.message?.content ?? ''
-          const inputTokens  = response.usage?.prompt_tokens     ?? 0
-          const outputTokens = response.usage?.completion_tokens ?? 0
-          const cost         = estimateCost(model, inputTokens, outputTokens)
-
-          tm._bufferSpan({
-            span_id:     spanId,
-            trace_id:    traceId,
-            project:     tm.project,
-            name:        `openai/${model}`,
-            input:       inputText.slice(0, 2000),
-            output:      outputText.slice(0, 2000),
-            error:       '',
-            duration_ms: duration,
-            status:      'success',
-            metadata: {
-              model, inputTokens, outputTokens, cost,
-              provider: 'openai',
-            },
-            cost_usd:  cost,
-            tags:      ['openai', model],
-            timestamp: t0 / 1000,
-          })
-
-          return response
-        } catch (err: any) {
-          tm._bufferSpan({
-            span_id: spanId, trace_id: traceId,
-            project: tm.project, name: `openai/${model}`,
-            input: inputText.slice(0, 2000), output: '',
-            error: String(err?.message ?? err).slice(0, 500),
-            duration_ms: Date.now() - t0, status: 'error',
-            metadata: { model, provider: 'openai' },
-            tags: ['openai', model], timestamp: t0 / 1000,
-          })
-          throw err
+          response = await originalChat.completions.create(params, ...rest)
+        } catch (error) {
+          record({ ...base, output: '', error })
+          throw error
         }
-      }
+
+        if (!params?.stream) {
+          record({ ...base, output: response?.choices?.[0]?.message?.content ?? '', usage: response?.usage })
+          return response
+        }
+
+        // Streaming: pass chunks through untouched and record when the stream ends
+        // (or the caller stops early).
+        const chunks: string[] = []
+        let usage: any
+        async function* tap() {
+          let error: unknown
+          try {
+            for await (const chunk of response) {
+              const delta = chunk?.choices?.[0]?.delta?.content
+              if (delta) chunks.push(delta)
+              if (chunk?.usage) usage = chunk.usage
+              yield chunk
+            }
+          } catch (e) {
+            error = e
+            throw e
+          } finally {
+            record({ ...base, output: chunks.join(''), usage, error, streaming: true })
+          }
+        }
+        return new Proxy(response, {
+          get(target, prop) {
+            if (prop === Symbol.asyncIterator) return () => tap()
+            const value = Reflect.get(target, prop, target)
+            return typeof value === 'function' ? value.bind(target) : value
+          },
+        })
+      },
     }
 
     return new Proxy(client, {
@@ -473,28 +522,27 @@ export class TraceMind {
       const traceId = randomId()
       const t0      = Date.now()
 
-      const inputRepr = JSON.stringify({
-        args: args.map(a => String(a).slice(0, 500)),
-      }).slice(0, 2000)
+      // A single string argument is recorded as-is (so it can be replayed and
+      // added to regression sets); anything else as JSON.
+      const inputRepr = args.length === 1 && typeof args[0] === 'string'
+        ? args[0]
+        : safeStringify(args)
 
       try {
         const result   = await fn(...args)
-        const duration = Date.now() - t0
-
         tm._bufferSpan({
           span_id:     spanId,
           trace_id:    traceId,
           project:     tm.project,
           name,
-          input:       inputRepr,
-          output:      String(result).slice(0, 2000),
+          input:       inputRepr.slice(0, 2000),
+          output:      (typeof result === 'string' ? result : safeStringify(result)).slice(0, 2000),
           error:       '',
-          duration_ms: duration,
+          duration_ms: Date.now() - t0,
           status:      'success',
-          tags,
+          metadata:    tags.length ? { tags } : undefined,
           timestamp:   t0 / 1000,
         })
-
         return result
       } catch (err: any) {
         tm._bufferSpan({
@@ -502,12 +550,12 @@ export class TraceMind {
           trace_id:    traceId,
           project:     tm.project,
           name,
-          input:       inputRepr,
+          input:       inputRepr.slice(0, 2000),
           output:      '',
           error:       String(err?.message ?? err).slice(0, 500),
           duration_ms: Date.now() - t0,
           status:      'error',
-          tags,
+          metadata:    tags.length ? { tags } : undefined,
           timestamp:   t0 / 1000,
         })
         throw err
@@ -546,11 +594,9 @@ export class TraceMind {
       error:       '',
       duration_ms: 0,
       status:      'success',
-      metadata:    {
-        ...(params.metadata ?? {}),
-        ...(params.score != null ? { manual_score: params.score } : {}),
-      },
-      tags:        params.tags ?? [],
+      // `scores` is what the server reads; a score here skips the automatic judge
+      scores:      params.score != null ? { overall: Math.max(0, Math.min(10, params.score)) } : undefined,
+      metadata:    { ...(params.metadata ?? {}), ...(params.tags?.length ? { tags: params.tags } : {}) },
       timestamp:   Date.now() / 1000,
     })
   }
@@ -586,9 +632,11 @@ export class TraceMind {
   async ask(query: string, projectId?: string): Promise<string> {
     const projects = await this._request('GET', '/api/projects')
     const pid      = projectId ??
-      projects.projects?.find((p: any) => p.name === this.project)?.id
+      (this.project
+        ? projects.projects?.find((p: any) => p.name === this.project)?.id
+        : projects.projects?.[0]?.id)
 
-    if (!pid) throw new Error(`Project '${this.project}' not found`)
+    if (!pid) throw new Error(this.project ? `Project '${this.project}' not found` : 'No project found for this API key')
 
     const run = await this._request('POST', '/api/agent/analyze', {
       project_id: pid,
@@ -609,16 +657,27 @@ export class TraceMind {
 
   // ── Lifecycle ────────────────────────────────────────────────────────────
 
+  /** Send everything buffered now and wait for it. Call before a serverless handler returns. */
   async flush(): Promise<void> {
     await this._flush()
   }
 
-  close(): void {
+  /** Stop the timer and send what is left. Await this before exiting. */
+  async shutdown(): Promise<void> {
     if (this.flushTimer) {
       clearInterval(this.flushTimer)
       this.flushTimer = null
     }
-    this._flush().catch(() => {})
+    if (this.exitHandler) {                       // one listener per instance would leak if you create many
+      process.off('beforeExit', this.exitHandler)
+      this.exitHandler = null
+    }
+    await this._flush()
+  }
+
+  /** Like shutdown() but fire-and-forget. */
+  close(): void {
+    void this.shutdown()
   }
 
   // ── Internal ─────────────────────────────────────────────────────────────
@@ -633,16 +692,26 @@ export class TraceMind {
     if (this.maskOutputs) span.output = '[MASKED]'
 
     this.buffer.push(span)
+    if (this.buffer.length > this.maxBuffer) {
+      // The server is unreachable and the app keeps producing: drop the oldest, never grow without bound.
+      this.buffer.splice(0, this.buffer.length - this.maxBuffer)
+    }
     if (this.buffer.length >= this.batchSize) {
-      this._flush().catch(() => {})
+      void this._flush()
     }
   }
 
-  private async _flush(): Promise<void> {
+  /** Flushes run one at a time, so a retry can never overtake or duplicate a batch. */
+  private _flush(): Promise<void> {
+    this.flushing = this.flushing.then(() => this._send()).catch(() => {})
+    return this.flushing
+  }
+
+  private async _send(): Promise<void> {
     if (this.buffer.length === 0) return
 
-    const batch   = this.buffer.splice(0, this.buffer.length)
-    const url     = `${this.baseUrl}/api/traces/batch`
+    const batch = this.buffer.splice(0, this.buffer.length)
+    const url   = `${this.baseUrl}/api/traces/batch`
 
     try {
       const res = await fetch(url, {
@@ -650,7 +719,7 @@ export class TraceMind {
         headers: {
           'Authorization': `Bearer ${this.apiKey}`,
           'Content-Type':  'application/json',
-          'X-SDK-Version': '0.3.0',
+          'X-SDK-Version': SDK_VERSION,
           'X-SDK-Lang':    'typescript',
         },
         body: JSON.stringify({ spans: batch }),
@@ -660,11 +729,32 @@ export class TraceMind {
       if (this.debug) {
         console.log(`[TraceMind] Flushed ${batch.length} spans — ${res.status}`)
       }
-    } catch (err) {
-      // Never throw — observability must never crash the app
-      if (this.debug) {
-        console.debug('[TraceMind] Flush failed (non-fatal):', err)
+      if (res.status === 401 || res.status === 403) {
+        // The most common first-run mistake: say so once, loudly, with the server's reason.
+        if (!this.warnedAuth) {
+          this.warnedAuth = true
+          const detail = await res.text().then(t => { try { return JSON.parse(t).detail } catch { return t } }).catch(() => '')
+          console.warn(`[TraceMind] ${this.baseUrl} refused the spans (HTTP ${res.status}${detail ? `: ${String(detail).slice(0, 200)}` : ''}). ` +
+                       'They are being dropped. Check TRACEMIND_API_KEY, TRACEMIND_BASE_URL and, if you set one, the project name.')
+        }
+      } else if (res.status === 429 || res.status >= 500) {
+        this._requeue(batch)             // temporary: try again on the next flush
+      } else if (!res.ok && this.debug) {
+        console.warn(`[TraceMind] Dropped ${batch.length} spans: HTTP ${res.status}`)
       }
+    } catch (err) {
+      // Never throw — observability must never crash the app. Keep the spans for the next try.
+      this._requeue(batch)
+      if (this.debug) {
+        console.debug('[TraceMind] Flush failed (non-fatal), will retry:', err)
+      }
+    }
+  }
+
+  private _requeue(batch: Span[]): void {
+    this.buffer.unshift(...batch)
+    if (this.buffer.length > this.maxBuffer) {
+      this.buffer.splice(0, this.buffer.length - this.maxBuffer)
     }
   }
 
@@ -695,7 +785,17 @@ export class TraceMind {
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
 function randomId(): string {
-  return Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2)
+  const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto
+  if (c?.randomUUID) return c.randomUUID()
+  return Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2) + Date.now().toString(36)
+}
+
+function safeStringify(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? String(value)
+  } catch {
+    return String(value)          // circular structures, BigInt, ...
+  }
 }
 
 function sleep(ms: number): Promise<void> {

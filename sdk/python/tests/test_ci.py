@@ -234,3 +234,17 @@ def test_cli_replay_fail_if_worse_and_errors(monkeypatch, cli_env):
     monkeypatch.setattr(cli_main, "_client", lambda cfg: _replay_server(post_status=400))
     r = CliRunner().invoke(cli_main.cli, ["replay", "-m", "groq/x"])
     assert r.exit_code == 2 and "No API key" in r.output
+
+
+# ── default server ───────────────────────────────────────────────────────────
+
+def test_sdk_defaults_to_local_server_not_a_hosted_one(monkeypatch):
+    from tracemind import TraceMind
+    from tracemind._config import default_base_url
+    monkeypatch.delenv("TRACEMIND_BASE_URL", raising=False)
+    assert default_base_url() == "http://localhost:8000"
+    tm = TraceMind(api_key="ef_live_x", project="p")
+    assert tm.base_url == "http://localhost:8000"
+    monkeypatch.setenv("TRACEMIND_BASE_URL", "https://tm.example.com/")
+    assert TraceMind(api_key="ef_live_x", project="p").base_url == "https://tm.example.com"
+    assert TraceMind(api_key="ef_live_x", project="p", base_url="http://other:1/").base_url == "http://other:1"

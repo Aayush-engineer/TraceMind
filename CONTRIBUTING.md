@@ -83,8 +83,8 @@ tracemind/
 │       ├── pages/     # Dashboard, Traces, Evals, Datasets
 │       └── components/
 ├── sdk/
-│   ├── python/        # pip install tracemind-sdk
-│   └── typescript/    # npm install tracemind-sdk
+│   ├── python/        # Python SDK + CLI
+│   └── typescript/    # Node/TypeScript SDK
 └── .github/
     └── workflows/     # CI + eval gate
 ```

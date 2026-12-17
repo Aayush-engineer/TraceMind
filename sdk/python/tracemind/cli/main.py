@@ -14,7 +14,8 @@ except ImportError:
 
 def _get_config() -> dict:
     api_key  = os.getenv("TRACEMIND_API_KEY", "")
-    base_url = os.getenv("TRACEMIND_BASE_URL", "https://tracemind.onrender.com").rstrip("/")
+    from .._config import default_base_url
+    base_url = default_base_url()
     project  = os.getenv("TRACEMIND_PROJECT", "")
     return {"api_key": api_key, "base_url": base_url, "project": project}
 
