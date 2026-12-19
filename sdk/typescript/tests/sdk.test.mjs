@@ -233,6 +233,85 @@ test('wrapOpenAI records partial output when the caller stops early, and errors'
 
 // ── packaging and process behaviour ──────────────────────────────────────────
 
+// ── conversation capture (opt-in) ────────────────────────────────────────────
+
+const CONVO = [{ role: 'system', content: 'You are the store bot.' },
+               { role: 'user', content: 'Do you ship to India?' }, { role: 'assistant', content: 'Yes.' },
+               { role: 'user', content: 'How long does it take?' }]
+
+test('conversation capture is off by default', async () => {
+  const s = await server()
+  const tm = new TraceMind({ apiKey: 'k', baseUrl: s.url })
+  await tm.wrapOpenAI(fakeClient()).chat.completions.create({ model: 'm', messages: CONVO })
+  await tm.shutdown()
+  const [sp] = delivered(s)
+  assert.equal(sp.metadata.conversation, undefined)
+  assert.equal(sp.input, 'How long does it take?')
+  await s.close()
+})
+
+test('captureMessages stores system prompt and history, on success, errors and streams, without touching the request', async () => {
+  const s = await server()
+  const tm = new TraceMind({ apiKey: 'k', baseUrl: s.url, captureMessages: true })
+  const fake = fakeClient()
+  const before = JSON.parse(JSON.stringify(CONVO))
+  await tm.wrapOpenAI(fake).chat.completions.create({ model: 'm', messages: CONVO })
+  assert.deepEqual(fake.calls[0].messages, before)                       // the app's request is unchanged
+  const stream = await tm.wrapOpenAI(fakeClient()).chat.completions.create({ model: 'm', messages: CONVO, stream: true })
+  for await (const _ of stream) { /* drain */ }
+  await assert.rejects(tm.wrapOpenAI(fakeClient({ fail: true })).chat.completions.create({ model: 'm', messages: CONVO }))
+  await tm.shutdown()
+  const spans = delivered(s)
+  assert.equal(spans.length, 3)
+  for (const sp of spans) {
+    assert.equal(sp.metadata.conversation.system, 'You are the store bot.')
+    assert.deepEqual(sp.metadata.conversation.messages.map(m => m.role), ['user', 'assistant', 'user'])
+    assert.equal(sp.metadata.conversation.lossy, false)
+  }
+  await s.close()
+})
+
+test('capture flags tool calls and images as lossy, and is bounded', async () => {
+  const s = await server()
+  const tm = new TraceMind({ apiKey: 'k', baseUrl: s.url, captureMessages: true })
+  const msgs = [{ role: 'user', content: [{ type: 'text', text: 'what is this' }, { type: 'image_url', image_url: { url: 'x' } }] },
+                { role: 'assistant', content: null, tool_calls: [{ id: '1' }] }, { role: 'tool', content: '42' },
+                ...Array.from({ length: 60 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: 'x'.repeat(9000) }))]
+  await tm.wrapOpenAI(fakeClient()).chat.completions.create({ model: 'm', messages: msgs })
+  await tm.shutdown()
+  const c = delivered(s)[0].metadata.conversation
+  assert.equal(c.lossy, true); assert.equal(c.truncated, true)
+  assert.ok(c.messages.length <= 20 && c.messages.reduce((n, m) => n + m.content.length, 0) <= 24000)
+  await s.close()
+})
+
+test('capture honours redactPii and is disabled by maskInputs; the env var turns it on', async () => {
+  const s = await server()
+  const red = new TraceMind({ apiKey: 'k', baseUrl: s.url, captureMessages: true, redactPii: true })
+  await red.wrapOpenAI(fakeClient()).chat.completions.create({ model: 'm', messages: [
+    { role: 'system', content: 'Escalate to ops@example.com' }, { role: 'user', content: 'I am jane@example.com' }] })
+  await red.shutdown()
+  const c = delivered(s)[0].metadata.conversation
+  assert.ok(!c.system.includes('example.com') && !c.messages[0].content.includes('example.com'))
+
+  const s2 = await server()
+  const masked = new TraceMind({ apiKey: 'k', baseUrl: s2.url, captureMessages: true, maskInputs: true })
+  await masked.wrapOpenAI(fakeClient()).chat.completions.create({ model: 'm', messages: CONVO })
+  await masked.shutdown()
+  assert.equal(delivered(s2)[0].metadata.conversation, undefined)
+
+  process.env.TRACEMIND_CAPTURE_MESSAGES = 'true'
+  try {
+    const s3 = await server()
+    const viaEnv = new TraceMind({ apiKey: 'k', baseUrl: s3.url })
+    await viaEnv.wrapOpenAI(fakeClient()).chat.completions.create({ model: 'm', messages: CONVO })
+    await viaEnv.shutdown()
+    assert.ok(delivered(s3)[0].metadata.conversation)
+    await s3.close()
+  } finally { delete process.env.TRACEMIND_CAPTURE_MESSAGES }
+  await s.close(); await s2.close()
+})
+
 test('works from both require() and import on this Node', () => {
   const cjs = require('../dist/cjs/index.js')
   assert.equal(typeof cjs.TraceMind, 'function')

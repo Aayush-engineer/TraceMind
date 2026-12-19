@@ -259,6 +259,7 @@ class TraceMind:
         custom_redact_patterns: list  = None,            
         mask_inputs:            bool  = False,           
         mask_outputs:           bool  = False,           
+        capture_messages:       bool  = None,
     ):
         if not api_key:
             raise ValueError("api_key is required. Get one at your TraceMind dashboard.")
@@ -310,6 +311,10 @@ class TraceMind:
         self._mask_inputs  = mask_inputs
         self._mask_outputs = mask_outputs
         self._redactor    = PIIRedactor(custom_redact_patterns) if redact_pii else None
+        # Off by default: system prompts and chat history are more sensitive than one question.
+        # On, spans carry the conversation so `tracemind replay` can reproduce it.
+        from .capture import env_flag
+        self._capture_messages = env_flag("TRACEMIND_CAPTURE_MESSAGES") if capture_messages is None else bool(capture_messages)
         logger.debug(f"TraceMind initialized — project={project}, url={base_url}")
  
     def _get_dev_insight(
@@ -719,6 +724,14 @@ class TraceMind:
         raise TimeoutError(f"Agent did not respond within {timeout}s")
 
     # ── Internal ──────────────────────────────────────────────────────────
+
+    def _conversation_meta(self, messages, system="") -> dict:
+        """{"conversation": ...} for span metadata, or {} when capture is off or inputs are masked."""
+        if not getattr(self, "_capture_messages", False) or self._mask_inputs:
+            return {}
+        from .capture import build_conversation
+        conv = build_conversation(messages, system, self._redactor.redact if self._redactor else None)
+        return {"conversation": conv} if conv else {}
 
     def _buffer_span(self, span: dict):
         if self._redactor:

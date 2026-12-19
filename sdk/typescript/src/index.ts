@@ -16,6 +16,13 @@ export interface TraceMindConfig {
   redactPii?:           boolean
   maskInputs?:          boolean
   maskOutputs?:         boolean
+  /**
+   * Store the system prompt and chat history with each wrapOpenAI() span so `tracemind replay`
+   * can ask a candidate model exactly what your app asked. Off by default (system prompts and
+   * history are more sensitive than one question). Defaults to TRACEMIND_CAPTURE_MESSAGES.
+   * `redactPii` applies to what is stored and `maskInputs` turns capture off.
+   */
+  captureMessages?:     boolean
   customRedactPatterns?: Array<[RegExp | string, string]>
 }
 
@@ -338,6 +345,67 @@ function env(name: string): string | undefined {
   return typeof process !== 'undefined' ? process.env?.[name] : undefined
 }
 
+const envFlag = (name: string): boolean => ['1', 'true', 'yes', 'on'].includes((env(name) ?? '').trim().toLowerCase())
+
+// ─── Conversation capture (opt-in, for faithful replay) ───────────────────────
+
+const CONV_MAX_MESSAGES = 20
+const CONV_MAX_MESSAGE  = 4_000
+const CONV_MAX_TOTAL    = 24_000
+const CONV_MAX_SYSTEM   = 6_000
+
+/** Plain text of a message's content; `lossy` is true when something that is not text was left out. */
+function contentText(content: unknown): { text: string; lossy: boolean } {
+  if (content == null) return { text: '', lossy: false }
+  if (typeof content === 'string') return { text: content, lossy: false }
+  if (Array.isArray(content)) {
+    const parts: string[] = []
+    let lossy = false
+    for (const b of content as any[]) {
+      if (typeof b === 'string') parts.push(b)
+      else if (['text', 'input_text', 'output_text'].includes(b?.type) && typeof b?.text === 'string') parts.push(b.text)
+      else lossy = true
+    }
+    return { text: parts.join('\n'), lossy }
+  }
+  return { text: '', lossy: true }
+}
+
+/** What is stored under metadata.conversation, or null. Never throws. */
+function buildConversation(messages: unknown, redact?: (t: string) => string):
+  { v: 1; system: string; messages: Array<{ role: string; content: string }>; truncated: boolean; lossy: boolean } | null {
+  try {
+    if (!Array.isArray(messages)) return null
+    const sys: string[] = []
+    let out: Array<{ role: string; content: string }> = []
+    let lossy = false
+    let truncated = false
+    for (const m of messages as any[]) {
+      const { text, lossy: l } = contentText(m?.content)
+      lossy = lossy || l
+      if (m?.role === 'system' || m?.role === 'developer') { if (text.trim()) sys.push(text.trim()); continue }
+      if (m?.role !== 'user' && m?.role !== 'assistant') { lossy = true; continue }   // tool results
+      if (m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length) lossy = true
+      let t = text.trim()
+      if (!t) continue
+      if (t.length > CONV_MAX_MESSAGE) { t = t.slice(0, CONV_MAX_MESSAGE); truncated = true }
+      out.push({ role: m.role, content: t })
+    }
+    if (out.length > CONV_MAX_MESSAGES) { out = out.slice(-CONV_MAX_MESSAGES); truncated = true }
+    while (out.length > 1 && out.reduce((n, x) => n + x.content.length, 0) > CONV_MAX_TOTAL) { out.shift(); truncated = true }
+    if (!out.length) return null
+    let system = sys.join('\n\n')
+    if (system.length > CONV_MAX_SYSTEM) { system = system.slice(0, CONV_MAX_SYSTEM); truncated = true }
+    if (redact) {
+      system = redact(system)
+      out = out.map(x => ({ role: x.role, content: redact(x.content) }))
+    }
+    return { v: 1, system, messages: out, truncated, lossy }
+  } catch {
+    return null                                   // observability must never break the app
+  }
+}
+
 export class TraceMind {
   readonly project:  string
   readonly apiKey:   string
@@ -354,6 +422,7 @@ export class TraceMind {
   private readonly debug:       boolean
   private readonly maskInputs:  boolean
   private readonly maskOutputs: boolean
+  private readonly captureMessages: boolean
 
   constructor(config: TraceMindConfig = {}) {
     const apiKey = config.apiKey ?? env('TRACEMIND_API_KEY')
@@ -372,6 +441,7 @@ export class TraceMind {
     this.debug       = config.debug          ?? false
     this.maskInputs  = config.maskInputs     ?? false
     this.maskOutputs = config.maskOutputs    ?? false
+    this.captureMessages = config.captureMessages ?? envFlag('TRACEMIND_CAPTURE_MESSAGES')
     this.redactor    = config.redactPii
       ? new PIIRedactor(config.customRedactPatterns)
       : null
@@ -412,7 +482,7 @@ export class TraceMind {
 
     const record = (p: {
       spanId: string; traceId: string; t0: number; model: string; input: string;
-      output: string; usage?: any; error?: unknown; streaming?: boolean
+      output: string; usage?: any; error?: unknown; streaming?: boolean; conversation?: Record<string, unknown>
     }) => {
       const inputTokens  = Number(p.usage?.prompt_tokens     ?? 0)
       const outputTokens = Number(p.usage?.completion_tokens ?? 0)
@@ -431,6 +501,7 @@ export class TraceMind {
           model: p.model, provider,
           input_tokens: inputTokens, output_tokens: outputTokens,
           ...(p.streaming ? { streaming: true } : {}),
+          ...(p.conversation ?? {}),
         },
         tags:      [provider, p.model],
         timestamp: p.t0 / 1000,
@@ -449,7 +520,7 @@ export class TraceMind {
         const input = typeof lastUser?.content === 'string'
           ? lastUser.content
           : safeStringify(lastUser?.content ?? '')
-        const base = { spanId, traceId, t0, model, input }
+        const base = { spanId, traceId, t0, model, input, conversation: tm._conversationMeta(params?.messages) }
 
         let response: any
         try {
@@ -681,6 +752,13 @@ export class TraceMind {
   }
 
   // ── Internal ─────────────────────────────────────────────────────────────
+
+  /** `{ conversation }` to merge into span metadata, or {} when capture is off or inputs are masked. */
+  private _conversationMeta(messages: unknown): Record<string, unknown> {
+    if (!this.captureMessages || this.maskInputs) return {}
+    const conv = buildConversation(messages, this.redactor ? (t: string) => this.redactor!.redact(t) : undefined)
+    return conv ? { conversation: conv } : {}
+  }
 
   private _bufferSpan(span: Span): void {
     if (this.redactor) {

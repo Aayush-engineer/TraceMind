@@ -75,6 +75,14 @@ async def store_spans(db: AsyncSession, project: Project, items: list) -> tuple[
                 manual_score = None
 
         meta = span_data.metadata or {}
+        if "conversation" in meta:                       # bound and validate what the SDK sent
+            from ..core.conversation import clean_conversation
+            meta = {**meta}
+            conv = clean_conversation(meta["conversation"])
+            if conv:
+                meta["conversation"] = conv
+            else:
+                meta.pop("conversation")
         tokens_in  = int(meta.get("input_tokens")  or 0)
         tokens_out = int(meta.get("output_tokens") or 0)
         cost = 0.0

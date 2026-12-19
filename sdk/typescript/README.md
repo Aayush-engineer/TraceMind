@@ -57,6 +57,7 @@ Costs are computed by the server from the model, provider and token counts. For 
 | `batchSize` / `flushIntervalMs` | 20 / 5000 | |
 | `maxBuffer` | 1000 | spans kept in memory while the server is unreachable (oldest dropped first) |
 | `redactPii`, `maskInputs`, `maskOutputs` | off | scrub emails, phones, cards, keys before sending |
+| `captureMessages` | `TRACEMIND_CAPTURE_MESSAGES` (off) | with `wrapOpenAI`, also store the system prompt and recent chat history (text only, size-capped) so `tracemind replay` can reproduce your real prompt. `redactPii` applies to it and `maskInputs` turns it off |
 | `flushOnSignals` | off | also flush on SIGTERM/SIGINT (changes how your app exits, so opt in) |
 | `debug` | off | log every flush |
 

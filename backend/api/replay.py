@@ -33,7 +33,7 @@ class ReplayRequest(BaseModel):
     samples:        int = Field(30, ge=1, le=MAX_SAMPLES)
     since_hours:    int = Field(168, ge=1, le=24 * 90)
     span_name:      Optional[str] = Field(None, description="Only replay spans with this name")
-    system:         str = Field("", max_length=8000, description="System prompt your app uses, if any")
+    system:         str = Field("", max_length=8000, description="System prompt to use for every trace. Overrides one recorded by the SDK; leave empty to use the recorded one")
     judge_criteria: List[str] = ["accurate", "helpful"]
 
 
@@ -65,7 +65,8 @@ async def start_replay(
     rows = (await db.execute(q.order_by(Span.timestamp.desc()).limit(1000))).scalars().all()
     run_id = f"rp_{uuid.uuid4().hex[:10]}"
     samples = engine.pick_sample(
-        [engine.Sample(r.span_id, r.input, r.output, r.duration_ms or 0.0, r.cost_usd or 0.0, r.tokens_in or 0)
+        [engine.Sample(r.span_id, r.input, r.output, r.duration_ms or 0.0, r.cost_usd or 0.0, r.tokens_in or 0,
+                       (r.span_metadata or {}).get("conversation"))
          for r in rows], req.samples, seed=run_id)
     if not samples:
         raise HTTPException(

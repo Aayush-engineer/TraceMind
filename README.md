@@ -374,7 +374,17 @@ tracemind replay --model groq/openai/gpt-oss-20b --samples 30 --hours 168
 TraceMind samples recent successful traces, has the candidate answer the same inputs, and has the judge score the **old and the new answer in the same run** (so a change in the judge cannot be mistaken for a change in the model). You get a verdict (`safe`, `better`, `worse`, `inconclusive`), the quality change with a 95% range, pass rates, estimated cost per 1,000 requests, latency and the questions that got worse. The same thing is on the **Replay** page of the dashboard. `--fail-if-worse` exits 1 when the candidate is clearly worse.
 
 - The server needs an API key for the candidate's provider (`GROQ_API_KEY`, `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`). The candidate is called directly, with no fallback to another model.
-- Only the recorded input is replayed, as one user message. If your app adds a system prompt, history or retrieved context, pass `--system` or treat the result as a rough guide.
+- **Faithful replay is opt-in.** By default a trace stores only the last user message, so replay asks the candidate that one message with no system prompt or history, which is a rough guide for chat apps. To replay exactly what your app asked, turn on conversation capture in the SDK. It then stores the system prompt and up to 20 recent messages (text only, size-capped) with each span:
+
+  ```python
+  tm = TraceMind(api_key=..., capture_messages=True)      # or TRACEMIND_CAPTURE_MESSAGES=true
+  client = tm.wrapOpenAI(OpenAI())                         # also wrapAnthropic(...)
+  ```
+  ```ts
+  const tm = new TraceMind({ captureMessages: true })      // wrapOpenAI(...)
+  ```
+
+  It is off by default because system prompts and history are more sensitive than a single question. `redact_pii` is applied to what is stored, and `mask_inputs` turns capture off. Tool calls, tool results and images are not stored; replay marks those traces as partial. Every replay report says how many traces were replayed in full, partially, or as a single message. `--system` overrides a recorded system prompt for every trace. Retrieved context (RAG chunks you put in the prompt) is reproduced only if it was part of the captured text.
 - Candidate cost is an estimate (about 4 characters per token); prices live in `backend/core/cost_tracker.py` and can be overridden with `MODEL_PRICES_JSON`.
 - The sampled inputs and outputs are sent to the candidate's provider and to the judge.
 

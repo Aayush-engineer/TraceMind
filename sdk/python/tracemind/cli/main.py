@@ -317,7 +317,7 @@ def ci(dataset, app_cmd, app_func, min_pass_rate, max_drop, baseline, criteria,
 @click.option("--samples", "-n", default=30, show_default=True, type=int, help="Production traces to replay (max 50)")
 @click.option("--hours", default=168, show_default=True, type=int, help="Sample from the last N hours")
 @click.option("--span-name", default=None, help="Only replay spans with this name")
-@click.option("--system", default="", help="System prompt your app uses, if any")
+@click.option("--system", default="", help="System prompt to use for every trace (overrides one recorded by the SDK)")
 @click.option("--fail-if-worse", is_flag=True, help="Exit 1 when the candidate is clearly worse")
 @click.option("--timeout", default=900.0, show_default=True, type=float, help="Seconds to wait")
 def replay(model, samples, hours, span_name, system, fail_if_worse, timeout) -> None:
@@ -376,6 +376,8 @@ def replay(model, samples, hours, span_name, system, fail_if_worse, timeout) -> 
         click.echo(f"  Latency    {lat['original_avg']:.0f}ms -> {lat['candidate_avg']:.0f}ms")
     if rep.get("errors"):
         click.echo(f"  {rep['errors']} trace(s) could not be replayed: {rep.get('first_error')}")
+    for note in rep.get("notes", [])[:3]:          # how faithful the replay was: read this before trusting it
+        click.echo(f"  Note: {note}")
     for w in rep["worst"][:3]:
         click.echo(f"\n  Worse ({w['orig']:.0f} -> {w['cand']:.0f}): {w['input'][:100]!r}")
         click.echo(f"    before: {w['original_output'][:100]!r}")

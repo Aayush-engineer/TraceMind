@@ -7,9 +7,9 @@ paired comparison: quality difference with a confidence interval, pass rates, co
 1,000 requests, latency and the examples that got worse.
 
 Limits worth knowing (they are also returned in `notes`):
-  * Only the recorded input is replayed, as one user message. Traces whose real prompt
-    includes a system prompt, chat history, retrieved context or tools are not
-    reproduced unless you pass `system`.
+  * Traces whose SDK recorded the conversation (`capture_messages=True`) are replayed with
+    their system prompt and chat history. Traces without it are replayed as one user message
+    (pass `system` to add your prompt). Retrieved context and tool calls are never reproduced.
   * Costs for the candidate are estimated from character counts (about 4 per token)
     and the price table in cost_tracker, not from provider token counts.
 """
@@ -23,6 +23,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable, Optional
 
+from .conversation import FULL, PARTIAL, SINGLE, chat_messages, judge_input
 from .cost_tracker import estimate_cost
 
 KNOWN_PROVIDERS = ("groq", "openai", "anthropic")
@@ -34,8 +35,6 @@ MAX_INPUT_CHARS = 8_000
 MAX_OUTPUT_TOKENS = 800
 
 NOTES = [
-    "Only the recorded input is replayed, as a single user message. If your real prompt has a "
-    "system prompt, chat history or retrieved context, pass `system` or treat this as a rough guide.",
     "Candidate cost is estimated from text length (about 4 characters per token) and the price table; "
     "override prices with MODEL_PRICES_JSON.",
     "Inputs and outputs of the sampled traces are sent to the candidate model's provider and to the judge.",
@@ -153,6 +152,31 @@ class Sample:
     duration_ms: float = 0.0
     cost_usd: float = 0.0
     tokens_in: int = 0
+    conversation: Optional[dict] = None      # metadata["conversation"], when the SDK captured it
+
+
+def fidelity_notes(counts: dict, system_given: bool) -> list[str]:
+    """Say exactly how faithful this replay was, so nobody over-trusts it."""
+    total = sum(counts.values()) or 1
+    out = []
+    what = ("the system prompt you passed and their recorded history" if system_given
+            else "their recorded system prompt and history")
+    if counts[FULL] == total:
+        out.append("Every trace was replayed with " + ("the system prompt you passed and its recorded conversation history."
+                   if system_given else "its recorded system prompt and conversation history."))
+    else:
+        if counts[FULL]:
+            out.append(f"{counts[FULL]} of {total} traces were replayed with {what}.")
+        if counts[PARTIAL]:
+            out.append(f"{counts[PARTIAL]} of {total} had a conversation that was cut short or contained tool calls or "
+                       "images; the candidate saw the recorded text only.")
+        if counts[SINGLE]:
+            out.append(f"{counts[SINGLE]} of {total} had no recorded conversation and were replayed as a single user "
+                       "message" + ("" if system_given else
+                       ". If your real prompt has a system prompt or history, enable capture_messages in the SDK "
+                       "(or pass `system`), otherwise treat this as a rough guide") + ".")
+    out.append("Retrieved context and tool calls are not reproduced.")
+    return out
 
 
 def pick_sample(rows: list[Sample], n: int, seed: str) -> list[Sample]:
@@ -172,10 +196,18 @@ async def run_replay(
     provider, model = parse_model(model_spec)
     loop = asyncio.get_running_loop()
 
+    def prepare(s: Sample):
+        msgs, conv_system, fidelity = chat_messages(s.conversation, s.input)
+        return msgs, (system or conv_system), fidelity       # an explicit `system` overrides the recorded one
+
     if answer is None:
-        def answer(text: str) -> str:
-            return chat([{"role": "user", "content": text[:MAX_INPUT_CHARS]}], system=system,
-                        model=model, max_tokens=MAX_OUTPUT_TOKENS, provider=provider)
+        def answer_sample(s: Sample) -> str:
+            msgs, sys_, _ = prepare(s)
+            return chat([{"role": m["role"], "content": m["content"][:MAX_INPUT_CHARS]} for m in msgs],
+                        system=sys_, model=model, max_tokens=MAX_OUTPUT_TOKENS, provider=provider)
+    else:
+        def answer_sample(s: Sample) -> str:         # test hook: answer(text)
+            return answer(s.input)
     if judge is None:
         from .eval_metrics import evaluate_with_context
 
@@ -193,14 +225,20 @@ async def run_replay(
         async with sem:
             row = {"span_id": s.span_id, "input": s.input[:600], "original_output": s.output[:800]}
             try:
+                msgs, sys_, fidelity = prepare(s)
+                row["fidelity"] = fidelity
+                jin = judge_input(s.input, msgs, sys_, fidelity)
                 t0 = time.time()
-                cand = await loop.run_in_executor(None, answer, s.input)
+                cand = await loop.run_in_executor(None, answer_sample, s)
                 latency = (time.time() - t0) * 1000
-                orig_score, cand_score = await asyncio.gather(judge(s.input, s.output), judge(s.input, cand))
+                orig_score, cand_score = await asyncio.gather(judge(jin, s.output), judge(jin, cand))
+                if fidelity == SINGLE:
+                    tokens_in = (s.tokens_in or _tokens(s.input)) + (_tokens(system) if system else 0)
+                else:
+                    tokens_in = s.tokens_in or (sum(_tokens(m["content"]) for m in msgs) + _tokens(sys_))
                 row.update(candidate_output=cand[:800], orig=orig_score, cand=cand_score, latency_ms=latency,
                            orig_latency_ms=s.duration_ms, orig_cost=s.cost_usd,
-                           tokens_in=(s.tokens_in or _tokens(s.input)) + (_tokens(system) if system else 0),
-                           tokens_out=_tokens(cand))
+                           tokens_in=tokens_in, tokens_out=_tokens(cand))
             except Exception as exc:
                 row["error"] = f"{type(exc).__name__}: {exc}"[:300]
             rows.append(row)
@@ -214,6 +252,9 @@ async def run_replay(
     if samples and not ok:
         raise RuntimeError(f"Every replay failed. First error: {errors[0]['error']}")
 
+    counts = {FULL: 0, PARTIAL: 0, SINGLE: 0}
+    for r in ok:
+        counts[r.get("fidelity", SINGLE)] += 1
     summary = paired_summary([{"orig": r["orig"], "cand": r["cand"]} for r in ok])
     known = bool(provider) and price_known(provider, model)
     cand_costs = [estimate_cost(provider, model, r["tokens_in"], r["tokens_out"]) for r in ok] if known else []
@@ -237,5 +278,6 @@ async def run_replay(
                   for r in worst if r["cand"] - r["orig"] < 0],
         "errors": len(errors),
         "first_error": errors[0]["error"] if errors else None,
-        "notes": NOTES,
+        "conversation": counts,
+        "notes": fidelity_notes(counts, bool(system)) + NOTES,
     }

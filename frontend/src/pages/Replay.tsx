@@ -102,7 +102,7 @@ export default function ReplayPage({ apiKey, apiUrl }: AppContext) {
           </button>
         </div>
         <textarea className="field" rows={2} value={system} onChange={e => setSystem(e.target.value)}
-                  placeholder="Optional: your app's system prompt, so the candidate answers the way your app would" style={{ width: "100%", resize: "vertical" }}/>
+                  placeholder="Optional: overrides the system prompt recorded by the SDK (capture_messages). Leave empty to use the recorded one, or none if traces have no recorded conversation" style={{ width: "100%", resize: "vertical" }}/>
         <p style={{ fontFamily: "var(--f-mono)", fontSize: 9, color: "var(--t3)", margin: "8px 0 0" }}>
           Sends the sampled inputs and outputs to the candidate's provider and the judge. The server needs that provider's API key.
         </p>

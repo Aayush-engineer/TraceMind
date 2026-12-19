@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+### Added (faithful replay)
+- **Replay can reproduce your real prompt.** SDKs can now store the system prompt and recent chat history with each span (`capture_messages=True` / `captureMessages: true` / `TRACEMIND_CAPTURE_MESSAGES=true`; Python OpenAI and Anthropic wrappers and the TypeScript `wrapOpenAI`). It is off by default, respects `redact_pii`, and `mask_inputs` disables it. The server bounds and validates what it receives (`backend/core/conversation.py`). Replay sends the recorded history and system prompt to the candidate, shows the judge the earlier turns, and reports how many traces were replayed in full, partially (cut short, or tool calls/images left out) or as a single message. `tracemind replay` prints those notes. `--system` overrides the recorded prompt. Not covered yet: `tracemind.auto()`'s Anthropic/Groq patches and OpenTelemetry ingest still record only the last user message.
 ### Docs
 - New `SECURITY.md` (private reporting, scope, deployment caveats), a pull request template and issue-template config. `CONTRIBUTING.md` rewritten for the current setup (`bash scripts/doctor.sh`, demo data, no API key needed). README demo GIF recorded from the real dashboard and an evidence-based "How it compares" section.
 
