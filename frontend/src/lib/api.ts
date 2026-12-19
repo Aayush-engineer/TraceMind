@@ -51,15 +51,20 @@ export async function apiFetch<T>(
     return cached.data as T
   }
 
+  const isGet = !options.method || options.method === "GET"
+
   // Deduplicate in-flight GETs
-  if (!options.method || options.method === "GET") {
+  if (isGet) {
     const existing = INFLIGHT.get(cacheKey)
-    if (existing) return existing as Promise<T>
+    if (existing) return abortable(existing as Promise<T>, signal)
   }
 
+  // A shared GET must not be tied to one caller's AbortSignal: when React StrictMode
+  // (dev) mounts a component twice, the first caller aborts and the second would
+  // inherit that abort and never get its data. Each caller aborts by itself instead.
   const promise = fetch(url, {
     ...options,
-    signal,
+    signal: isGet ? undefined : signal,
     headers: {
       "Authorization": `Bearer ${apiKey}`,
       "Content-Type":  "application/json",
@@ -83,11 +88,25 @@ export async function apiFetch<T>(
     throw err
   })
 
-  if (!options.method || options.method === "GET") {
+  if (isGet) {
     INFLIGHT.set(cacheKey, promise)
   }
 
-  return promise as Promise<T>
+  return (isGet ? abortable(promise, signal) : promise) as Promise<T>
+}
+
+/** Reject with AbortError when `signal` aborts, without cancelling the shared request. */
+function abortable<R>(p: Promise<R>, signal?: AbortSignal): Promise<R> {
+  if (!signal) return p
+  return new Promise<R>((resolve, reject) => {
+    const abort = () => reject(new DOMException("Aborted", "AbortError"))
+    if (signal.aborted) return abort()
+    signal.addEventListener("abort", abort, { once: true })
+    p.then(
+      v => { signal.removeEventListener("abort", abort); resolve(v) },
+      e => { signal.removeEventListener("abort", abort); reject(e) },
+    )
+  })
 }
 
 // Invalidate cache entries by prefix (call after mutations)

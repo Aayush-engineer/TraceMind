@@ -64,9 +64,11 @@ async def get_metrics(project_id: str, hours: int = 24, project: Project = Depen
         raise HTTPException(404, "Project not found")
     hours = max(1, min(hours, 24 * 14))   # unbounded values used to fan out into thousands of queries
 
-    now        = datetime.utcnow()
-    since      = now - timedelta(hours=hours)
-    since_ts   = since.timestamp()
+    # Span.timestamp is epoch seconds (timezone-free). Do not go through a naive
+    # datetime.utcnow().timestamp(): that reads the UTC clock as LOCAL time and shifts
+    # the whole chart by the server's UTC offset (5.5 hours in India), hiding the newest hours.
+    since_ts   = time.time() - hours * 3600
+    since      = datetime.utcfromtimestamp(since_ts)       # only used for the hour labels
     bucket     = func.floor((Span.timestamp - since_ts) / 3600.0)
     scored     = Span.judge_score >= 0
 

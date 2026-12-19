@@ -4,9 +4,9 @@
 
 # TraceMind
 
-**Know if your LLM app is working. Get alerted when it stops.**
+**Know if your LLM app got worse, before your users tell you.**
 
-Open-source AI evaluation and observability platform — self-hosted, free, no vendor lock-in.
+Open-source, self-hosted evals for LLM apps: automatic scoring of real traffic, a CI gate built from your own failures, and a check of any new model against your real traces before you switch.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://python.org)
@@ -19,8 +19,9 @@ Open-source AI evaluation and observability platform — self-hosted, free, no v
 
 ---
 
-![Tracemind Demo](./docs/demo.gif)
-![TraceMind Dashboard](docs/dashboard.png)
+![TraceMind demo: a quality dip, a bad answer, one click to a regression set](./docs/demo.gif)
+
+<sub>Demo data from `python -m backend.demo`: no API key needed to try it.</sub>
 
 ---
 
@@ -45,6 +46,15 @@ Users get bad answers          Alert fires within minutes
       ↓                               ↓
 You find out in 2 weeks        You fix it today
 ```
+
+---
+
+## What you get
+
+1. **Scores you can check.** Every trace is scored by an LLM judge. Press 👍/👎 on a few dozen and TraceMind tells you how well the judge agrees with you (Cohen's kappa) and whether it runs generous or harsh, so you know how far to trust the numbers.
+2. **A regression test from every failure.** One click turns bad traces into a dataset. `tracemind ci` runs your real app on it in GitHub Actions and fails the pull request when quality drops.
+3. **Check a model before you switch.** `tracemind replay --model ...` re-runs your recent real traffic on another model and reports quality, cost and latency side by side.
+4. **Works with what you have.** Python and TypeScript SDKs, or any OpenTelemetry exporter (Vercel AI SDK, Mastra, OpenLLMetry). Self-hosted, MIT licensed, data stays on your machine.
 
 ---
 
@@ -538,21 +548,23 @@ Measured on Render free tier (shared CPU, 512MB RAM) with Groq free tier:
 
 ---
 
-## Comparison
+## How it compares
 
-| Feature | TraceMind | Langfuse | Braintrust | LangSmith |
-|---------|-----------|----------|------------|-----------|
-| Self-hosted | ✅ Free | ✅ Free | ❌ Cloud only | Partial |
-| Auto-score live traffic | ✅ Always | ❌ Manual calls | ❌ Manual calls | ❌ Manual calls |
-| AI diagnosis agent | ✅ | ❌ | ❌ | ❌ |
-| Semantic failure search | ✅ | ❌ | ❌ | ❌ |
-| Statistical A/B testing | ✅ Mann-Whitney U | Partial | ✅ | Partial |
-| Per-claim hallucination | ✅ 3-stage | Partial | ✅ | ❌ |
-| Native LangChain support | Wrapper only | ✅ Native | ✅ Native | ✅ Native |
-| RAG-specific metrics | General judge | Partial | ✅ RAGAS | ✅ |
-| Terminal dev alerts | ✅ | ❌ | ❌ | ❌ |
-| Free tier | **Unlimited** | 50k events/mo | 1k evals/mo | Limited |
-| Price | **$0** | $0–$500/mo | $0–$2000/mo | $0–$100/mo |
+Tracing, LLM-as-judge scoring, datasets and annotation are now common across the open-source tools
+([Langfuse](https://langfuse.com), [Arize Phoenix](https://phoenix.arize.com), [Opik](https://www.comet.com/site/products/opik/) and others), so TraceMind does not claim those as unique.
+What it concentrates on is the loop around them for small teams:
+
+| | TraceMind |
+|---|---|
+| Judge agreement with your own labels (kappa, bias) | Built in, shown on the Overview page |
+| Failures to a regression dataset in one click | Yes |
+| CI command and GitHub Action that gate pull requests | `tracemind ci`, `action.yml` |
+| Replay real traces on a candidate model (quality, cost, latency) | `tracemind replay` and the Replay page |
+| Setup | One Python process and SQLite; no ClickHouse or queue to run |
+| License | MIT, no paid-only features |
+
+**Choose something else if** you need native LangChain/LlamaIndex callbacks, a large managed cloud, prompt-management workflows, SSO or audit logs, or multi-instance scale: those are mature in the bigger projects.
+TraceMind runs as a single instance today (see *Known Limitations*).
 
 ---
 
