@@ -17,6 +17,8 @@ from .worker.eval_worker import EvalWorker
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from .core.limiter import limiter, rate_limit_exceeded_handler
+from .core.llm import LLMUnavailableError
+from fastapi.responses import JSONResponse
 from .api import hallucination
 from .api import ab_testing, replay
 from .api import otlp
@@ -99,6 +101,19 @@ app.add_middleware(RequestLoggingMiddleware)
 
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
+
+
+@app.exception_handler(LLMUnavailableError)
+async def llm_unavailable_handler(request, exc: LLMUnavailableError):
+    """A judge-model problem is not a server bug: say what to check instead of a bare 500."""
+    logger.warning("LLM unavailable on %s %s: %s", request.method, request.url.path, exc)
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "The judge model is unreachable or rejected the request. "
+                           "Check your LLM API key (GROQ_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY) "
+                           "and network access, then retry."},
+    )
+
 
 origins = [
     "http://localhost:3000",

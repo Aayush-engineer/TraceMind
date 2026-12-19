@@ -810,10 +810,14 @@ python -m pytest backend/tests -v
 See [CONTRIBUTING.md](CONTRIBUTING.md) for setup guide and good first issues.
 
 **What we need most:**
-- LangChain / LlamaIndex integration examples
+- Pagination on the Traces page (the API supports it, the page loads only the latest 50)
+- An OpenAI-compatible provider with a configurable base URL, to cover Ollama, LM Studio and vLLM
+- A native LangChain callback handler
+- A tested example for the Vercel AI SDK / Mastra via the OpenTelemetry endpoint
 - More eval judge criteria templates
-- Pagination on Traces page
 - Consolidating the worker's per-operation DB sessions into one shared session per tick (see Known Limitations)
+
+Security issues: please use the private route in [SECURITY.md](SECURITY.md).
 
 ---
 

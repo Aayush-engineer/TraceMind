@@ -23,6 +23,11 @@ MODEL_MAP: dict[str, dict[str, str]] = {
 }
 
 
+class LLMUnavailableError(RuntimeError):
+    """No judge model could answer (no key, bad key, network down, or every provider
+    is temporarily disabled). The API turns this into a 503 with a clear message."""
+
+
 class _Provider(ABC):
     name: str
 
@@ -203,7 +208,7 @@ class _ProviderChain:
         available = [p for p in all_providers if p.is_available()]
         available.sort(key=lambda p: (0 if p.name == primary else 1))
         if not available:
-            raise RuntimeError("No LLM provider configured. Set GROQ_API_KEY, OPENAI_API_KEY, or ANTHROPIC_API_KEY.")
+            raise LLMUnavailableError("No LLM provider configured. Set GROQ_API_KEY, OPENAI_API_KEY, or ANTHROPIC_API_KEY.")
         self._providers = available
         self._breakers  = {p.name: _CircuitBreaker() for p in available}
         logger.info("LLM provider chain: %s", " → ".join(p.name for p in available))
@@ -242,7 +247,11 @@ class _ProviderChain:
                     logger.warning("Provider %s attempt %d failed: %s", provider.name, attempt + 1, exc)
                     if attempt < self.MAX_RETRIES - 1:
                         time.sleep(0.5 * (attempt + 1))
-        raise RuntimeError(f"All LLM providers failed. Last error: {last_error}")
+        if last_error is None:
+            raise LLMUnavailableError(
+                "All LLM providers are temporarily disabled after repeated failures. "
+                "Check the API key and network, then retry in about a minute.")
+        raise LLMUnavailableError(f"All LLM providers failed. Last error: {last_error}")
 
 
 _chain: Optional[_ProviderChain] = None

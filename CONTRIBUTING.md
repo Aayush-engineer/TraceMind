@@ -1,138 +1,109 @@
 # Contributing to TraceMind
 
-Thank you for your interest in contributing. This document explains how to get started, what we need most, and how to get your PR merged quickly.
+Thanks for helping. TraceMind is a small project, so a focused fix or a clear bug report is genuinely useful.
 
----
+## Good places to start
 
-## What we need most right now
+- Browse issues labelled [`good first issue`](https://github.com/Aayush-engineer/TraceMind/labels/good%20first%20issue).
+- Or pick one of these (all are real gaps today):
+  - **Pagination on the Traces page.** The API already supports `limit` and `offset`; the page only loads the latest 50 traces.
+  - **Local models.** The LLM provider chain (`backend/core/llm.py`) supports Groq, OpenAI and Anthropic only. An OpenAI-compatible provider with a configurable base URL would cover Ollama, LM Studio and vLLM.
+  - **A native LangChain callback handler** (`TraceMindCallbackHandler`).
+  - **Try the OpenTelemetry endpoint with a real Vercel AI SDK or Mastra app.** The attribute mapping is written from the documented conventions and has not been tested against a real app. A working example or a bug report is valuable.
+  - **More eval templates** (rubrics for summarization, extraction, and so on).
 
-If you're looking for a place to start, these are the highest-value contributions:
+If you plan something bigger than a small fix, open an issue first so we can agree on the approach before you spend time on it.
 
-- **Ollama integration** — local LLM support so TraceMind works with zero external API dependencies
-- **LangChain callback handler** — `TraceMindCallbackHandler` that integrates with any LangChain chain
-- **LlamaIndex observer** — same for LlamaIndex pipelines  
-- **Pagination on Traces page** — the frontend Traces page has no pagination yet
-- **More eval criteria templates** — pre-built rubrics for common use cases (customer support, code review, RAG, summarization)
-- **Tests to reach 80% coverage** — currently at ~65%
+## Set up (about 5 minutes, no Docker, no API key needed)
 
-Check the [Issues](https://github.com/Aayush-engineer/tracemind/issues) tab for anything labeled `good first issue`.
-
----
-
-## Development setup
-
-**Requirements:** Python 3.11+, Node.js 18+, Docker (optional but recommended)
+You need Python 3.11+ and, for the dashboard, Node 20.19+ (or 22.12+).
 
 ```bash
-# 1. Fork and clone
-git clone https://github.com/YOUR_USERNAME/tracemind
-cd tracemind
+git clone https://github.com/Aayush-engineer/TraceMind
+cd TraceMind
 
-# 2. Backend
-cd backend
-python -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-cp ../.env.example ../.env         # add GROQ_API_KEY
+python3 -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
+pip install -r backend/requirements.txt -r backend/requirements-dev.txt
 
-# 3. Run backend
-uvicorn main:app --reload --port 8000
+python -m backend.demo                      # seeds a demo project and prints its id and API key
+uvicorn backend.main:app --reload --port 8000
 
-# 4. Frontend (new terminal)
-cd frontend
-npm install
-npm run dev
-
-# 5. Verify everything works
-cd ..
-python verify_all.py
-# Must show: 44/44 -- 100% (verify_all.py) and 137 passed (pytest)
+# in a second terminal
+cd frontend && npm install && npm run dev   # http://localhost:3000
 ```
 
----
+Paste the project id and API key printed by `backend.demo` into the dashboard. You will see sample data and can click around without any LLM key.
 
-## Running tests
+To score real traces you need a judge model. Copy `.env.example` to `.env` and set `GROQ_API_KEY` (or `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`).
+
+The default install does not include torch. Semantic failure search then uses a built-in hashing embedder. To use sentence-transformers instead (about 1 GB), also install `backend/requirements-ml.txt`.
+
+## Run the checks
+
+One command runs everything CI runs, except the Docker step:
 
 ```bash
-cd backend
-python -m pytest tests/ -v
-
-# Run a specific test file
-python -m pytest tests/test_eval_engine.py -v
-
-# Run with coverage
-python -m pytest tests/ --cov=. --cov-report=term-missing
+bash scripts/doctor.sh
 ```
 
-All 137 tests must pass before submitting a PR. The CI will check this automatically.
+It runs the backend tests, a static check for undefined names, the Python SDK tests, the frontend type-check and build, and a scan for committed API keys. It ends with `ALL CHECKS PASSED` or `SOME CHECKS FAILED`.
 
----
+Individual pieces:
 
-## Project structure
-
-```
-tracemind/
-├── backend/
-│   ├── api/           # FastAPI route handlers
-│   ├── core/          # Business logic (eval engine, agent, hallucination)
-│   ├── db/            # SQLAlchemy models + Alembic migrations
-│   ├── worker/        # Background scoring + regression detection
-│   └── tests/         # pytest test suite
-├── frontend/
-│   └── src/
-│       ├── pages/     # Dashboard, Traces, Evals, Datasets
-│       └── components/
-├── sdk/
-│   ├── python/        # Python SDK + CLI
-│   └── typescript/    # Node/TypeScript SDK
-└── .github/
-    └── workflows/     # CI + eval gate
+```bash
+GROQ_API_KEY=test python -m pytest backend/tests -q                 # backend (no network needed)
+PYTHONPATH=sdk/python python -m pytest sdk/python/tests -q          # Python SDK
+cd sdk/typescript && npm ci && npm test                             # TypeScript SDK
 ```
 
----
+The unit tests use a temporary SQLite database and stand-in judges, so they need no API key or network.
 
-## Making a database schema change
+CI also runs `verify_all.py`, a 44-check end-to-end script against a live server. That step needs a real `GROQ_API_KEY` (the repo secret), because it scores real answers. Without a key, 42 of the 44 checks pass and the two hallucination checks fail with a clear 503. You can run it yourself with `uvicorn backend.main:app --port 8000` in one terminal and `python verify_all.py http://localhost:8000` in another.
 
-If your contribution changes a database model:
+## Where things live
+
+```
+backend/
+  api/        FastAPI routes (traces, evals, labels, replay, otlp, ...)
+  core/       eval engine, replay, regression detector, LLM provider chain, cost table
+  db/         SQLAlchemy models and Alembic migrations
+  worker/     background scoring, regression checks, retention
+  tests/      pytest suite
+frontend/src/ React + Vite dashboard (pages/, components/, lib/api.ts)
+sdk/python/   Python SDK and the `tracemind` CLI
+sdk/typescript/  Node/TypeScript SDK
+action.yml    GitHub Action for the regression gate
+```
+
+## Changing the database
+
+If you change a SQLAlchemy model, add an Alembic migration (Postgres tables come from migrations, not from `create_all`):
 
 ```bash
 cd backend
 alembic revision --autogenerate -m "describe your change"
-alembic upgrade head
 ```
 
-Always include the generated migration file in your PR. Do not use `Base.metadata.create_all()` — we use Alembic for all schema changes.
+Include the migration file in your PR. Where you can, avoid new tables: several features store their data in existing JSON columns for exactly this reason.
 
----
+## Pull requests
 
-## PR guidelines
+- Keep each PR to one change. A feature and an unrelated bug fix are two PRs.
+- Say what problem it solves, not only what it does. Link the issue if there is one.
+- Add or update a test for new behaviour. Bug fixes should come with a test that fails without the fix.
+- Run `bash scripts/doctor.sh` before you push.
+- Update the README and `CHANGELOG.md` (under "Unreleased") if users will notice the change.
 
-**Keep PRs focused.** One feature or one fix per PR. A PR that adds LangChain integration and fixes a bug in the eval engine is two PRs.
+Code style: type hints on Python function signatures, no `any` in TypeScript, and commit messages like `feat: ...`, `fix: ...`, `docs: ...`.
 
-**Write a clear description.** Explain what problem your PR solves, not just what it does technically. Link to the relevant issue if one exists.
+## Security issues
 
-**Test your change end-to-end.** Run `python verify_all.py` against a locally running server. If it adds new behavior, add a test for it.
+Please do not open a public issue for a vulnerability. See [SECURITY.md](SECURITY.md).
 
-**Update the README** if your change adds a user-facing feature or changes setup instructions.
+## Questions
 
----
-
-## Code style
-
-- Python: Black formatting, type hints on all function signatures, docstrings on public functions
-- TypeScript: Prettier formatting, no `any` types
-- Commit messages: `type: description` — e.g., `feat: add LangChain callback handler` or `fix: hallucination extraction returning 0 claims`
-
----
-
-## Getting help
-
-Open an issue with the `question` label. Response time is usually within 24 hours.
-
-If you're building something significant, open an issue first to discuss the approach before investing time in the implementation. This prevents situations where a well-built PR can't be merged because it conflicts with planned architecture changes.
-
----
+Use GitHub Discussions if it is enabled for the repo, or open an issue with the `question` label.
 
 ## License
 
-By contributing, you agree that your contributions will be licensed under the MIT license.
+By contributing you agree that your contribution is licensed under the MIT license of this project.

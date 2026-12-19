@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Docs
+- New `SECURITY.md` (private reporting, scope, deployment caveats), a pull request template and issue-template config. `CONTRIBUTING.md` rewritten for the current setup (`bash scripts/doctor.sh`, demo data, no API key needed). README demo GIF recorded from the real dashboard and an evidence-based "How it compares" section.
+
+### Fixed (API)
+- When no judge model can answer (missing or wrong API key, network down, all providers temporarily disabled), endpoints now return **503 with an actionable message** instead of a bare 500, and the "Last error: None" message is gone. Raw provider errors stay in the server log.
+
+### Fixed (dashboard)
+- The hourly quality chart read the UTC clock as local time, so on a server outside UTC the newest hours were cut off and a fresh quality drop could be hidden.
+- Overview could show 0 calls on first load in dev (React StrictMode) because two overlapping requests shared one cancelled fetch.
+
 ### Added
 - TypeScript SDK 0.4.0, fixed and tested (18 tests against a real HTTP server): builds for both `import` and `require` (Node 18+), configures itself from `TRACEMIND_API_KEY` / `TRACEMIND_BASE_URL`, `project` is optional, `wrapOpenAI()` supports streaming and any OpenAI-compatible client (`{ provider: 'groq' }`), `shutdown()` for serverless and scripts. Runnable examples in `examples/node-quickstart`.
 - CI workflow `sdk-typescript.yml` runs the SDK tests on Node 18, 20 and 22.
