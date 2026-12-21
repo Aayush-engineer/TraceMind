@@ -34,6 +34,19 @@ REFUND_BAD = [
 ]
 
 
+# What a judge would say about each canned answer, so the dashboard shows "why" without an LLM key.
+REASONS = {
+    "I'm sorry, I can't help with that request.": "Refuses an ordinary billing question instead of pointing to the refund flow.",
+    "Please contact your bank about the charge.": "Deflects to the bank although the product has a refund process.",
+    "I am unable to assist with billing questions.": "Declines without offering any next step.",
+    REFUND_OK[1]: "Correct policy and tells the user exactly where to request it.",
+}
+
+
+def _reason(answer: str, score: float) -> str:
+    return REASONS.get(answer) or ("Clear, correct and actionable." if score >= 7 else "Does not answer the question.")
+
+
 def _span(project_id, ts, q, a, score, rng, model="openai/gpt-oss-20b", error=False):
     tin, tout = rng.randint(120, 400), rng.randint(30, 160)
     cost = round((tin * 0.17 + tout * 0.36) / 1_000_000, 8)
@@ -46,7 +59,8 @@ def _span(project_id, ts, q, a, score, rng, model="openai/gpt-oss-20b", error=Fa
         judge_score=None if error else score,
         status="error" if error else "success",
         span_metadata={"provider": "groq", "model": model, "input_tokens": tin,
-                       "output_tokens": tout, "source": "demo"},
+                       "output_tokens": tout, "source": "demo",
+                       **({} if error else {"judge": {"reason": _reason(a, score)}})},
         tokens_in=tin, tokens_out=tout, cost_usd=cost, timestamp=ts,
         tool_calls_json=[],
     )

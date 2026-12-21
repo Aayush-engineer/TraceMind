@@ -142,3 +142,50 @@ async def judge_agreement(project: Project = Depends(get_current_project),
         if isinstance(h, dict) and isinstance(h.get("score"), (int, float)):
             pairs.append((float(s.judge_score), float(h["score"])))
     return agreement_stats(pairs)
+
+
+@router.get("/disagreements")
+async def disagreements(min_gap: float = 2.0, limit: int = 10,
+                        project: Project = Depends(get_current_project),
+                        db: AsyncSession = Depends(get_db)):
+    """The traces where you and the judge disagree most, biggest gap first.
+
+    A thumbs label is 0 or 10, so a gap alone would flag a judge 7.5 against your 👍 as "too
+    harsh" when you both call it good. A disagreement therefore needs the pass/fail call to
+    flip, unless you gave an explicit 0-10 score, in which case a gap of `min_gap` points counts.
+
+    These are where a team learns what the judge gets wrong: each row carries the judge's
+    one-sentence reason (for traces scored since reasons were stored), your note, and whether
+    the judge was too generous (scored higher than you) or too harsh.
+    """
+    min_gap = max(0.5, min(min_gap, 10.0))
+    limit = max(1, min(limit, 50))
+    rows = (await db.execute(
+        select(Span).where(Span.project_id == project.id, Span.judge_score.is_not(None),
+                           Span.judge_score >= 0)
+        .order_by(Span.timestamp.desc()).limit(MAX_SPANS_SCANNED)
+    )).scalars().all()
+    found, labelled = [], 0
+    for sp in rows:
+        meta = sp.span_metadata or {}
+        h = meta.get("human")
+        if not (isinstance(h, dict) and isinstance(h.get("score"), (int, float))):
+            continue
+        labelled += 1
+        gap = float(sp.judge_score) - float(h["score"])
+        flip = (sp.judge_score >= PASS_THRESHOLD) != (h["score"] >= PASS_THRESHOLD)
+        thumb = float(h["score"]) in (0.0, 10.0)
+        if abs(gap) < min_gap or (thumb and not flip):
+            continue
+        found.append({
+            "id": sp.id, "span_id": sp.span_id, "trace_id": sp.trace_id, "name": sp.name,
+            "input": (sp.input or "")[:400], "output": (sp.output or "")[:600],
+            "judge_score": float(sp.judge_score), "human_score": float(h["score"]),
+            "gap": round(gap, 1),
+            "direction": "generous" if gap > 0 else "harsh",       # judge vs you
+            "pass_fail_flip": flip,
+            "judge_reason": ((meta.get("judge") or {}).get("reason") or ""),
+            "note": h.get("note") or "", "timestamp": sp.timestamp,
+        })
+    found.sort(key=lambda r: (-abs(r["gap"]), -(r["timestamp"] or 0)))
+    return {"labelled": labelled, "disagreements": len(found), "min_gap": min_gap, "items": found[:limit]}

@@ -9,11 +9,11 @@ const ClaimRow = memo(function ClaimRow({ claim }: { claim: HallucinationClaim }
   return (
     <div style={{ padding: "11px 14px", borderBottom: "1px solid rgba(120,180,255,0.04)", borderLeft: `2px solid ${tc}` }}>
       <div style={{ display: "flex", alignItems: "center", gap: 7, marginBottom: 5 }}>
-        <span style={{ fontFamily: "var(--f-mono)", fontSize: "8px", fontWeight: 700, padding: "2px 7px", borderRadius: "var(--r0)", color: tc, background: `${tc}14`, border: `1px solid ${tc}30`, letterSpacing: "0.1em", textTransform: "uppercase" as const }}>
+        <span style={{ fontFamily: "var(--f-mono)", fontSize: "8px", fontWeight: 700, padding: "2px 7px", borderRadius: "var(--rad0)", color: tc, background: `${tc}14`, border: `1px solid ${tc}30`, letterSpacing: "0.1em", textTransform: "uppercase" as const }}>
           {claim.type}
         </span>
         {claim.risk_level !== "low" && (
-          <span style={{ fontFamily: "var(--f-mono)", fontSize: "8px", fontWeight: 700, padding: "2px 7px", borderRadius: "var(--r0)", color: riskColor(claim.risk_level), background: riskBg(claim.risk_level), border: `1px solid ${riskBorder(claim.risk_level)}`, letterSpacing: "0.1em", textTransform: "uppercase" as const }}>
+          <span style={{ fontFamily: "var(--f-mono)", fontSize: "8px", fontWeight: 700, padding: "2px 7px", borderRadius: "var(--rad0)", color: riskColor(claim.risk_level), background: riskBg(claim.risk_level), border: `1px solid ${riskBorder(claim.risk_level)}`, letterSpacing: "0.1em", textTransform: "uppercase" as const }}>
             {claim.risk_level}
           </span>
         )}
@@ -118,7 +118,7 @@ export default function Hallucination({ apiKey, apiUrl }: AppContext) {
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "6px" }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                     <span style={{ fontFamily: "var(--f-mono)", fontSize: "13px", fontWeight: 700, color: riskColor(result.overall_risk), letterSpacing: "0.06em", textTransform: "uppercase" as const }}>{result.overall_risk} risk</span>
-                    <div style={{ padding: "2px 8px", background: "var(--base)", border: `1px solid ${riskBorder(result.overall_risk)}`, borderRadius: "var(--r0)", fontFamily: "var(--f-mono)", fontSize: "10px", color: riskColor(result.overall_risk) }}>{result.hallucination_score?.toFixed(1)}/10</div>
+                    <div style={{ padding: "2px 8px", background: "var(--base)", border: `1px solid ${riskBorder(result.overall_risk)}`, borderRadius: "var(--rad0)", fontFamily: "var(--f-mono)", fontSize: "10px", color: riskColor(result.overall_risk) }}>{result.hallucination_score?.toFixed(1)}/10</div>
                   </div>
                   <span style={{ fontFamily: "var(--f-mono)", fontSize: "8px", color: "var(--t3)" }}>{result.total_claims} claims · {result.analysis_time_ms?.toFixed(0)}ms</span>
                 </div>

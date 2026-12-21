@@ -253,6 +253,7 @@ async def get_project_spans(
                 "name":        s.name,
                 "score":       s.judge_score,
                 "human_score": ((s.span_metadata or {}).get("human") or {}).get("score"),
+                "judge_reason": ((s.span_metadata or {}).get("judge") or {}).get("reason") or "",
                 "status":      s.status,
                 "duration_ms": s.duration_ms,
                 "timestamp":   s.timestamp,

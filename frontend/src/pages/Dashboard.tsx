@@ -6,7 +6,7 @@ import {
 } from "recharts"
 import type { AppContext } from "../App"
 import { useApi, useApis } from "../hooks/useApi"
-import type { Stats, MetricPoint, Alert, EvalRun, EvalResult, JudgeAgreement } from "../lib/types"
+import type { Stats, MetricPoint, Alert, EvalRun, EvalResult, JudgeAgreement, Disagreements } from "../lib/types"
 import { scoreColor } from "../lib/types"
 
 // ─── Sub-components memoized to prevent cascade re-renders ───────────────────
@@ -139,6 +139,53 @@ const JudgeTrust = memo(function JudgeTrust({ apiUrl, apiKey }: { apiUrl: string
           ? "Open Traces, pick a trace and click 👍 or 👎. About 30 labels show whether you can trust the automatic scores."
           : data?.advice}
       </p>
+    </div>
+  )
+})
+
+// ─── Where the judge and you disagree: what the judge gets wrong ────────────
+const JudgeDisagreements = memo(function JudgeDisagreements({ apiUrl, apiKey }: { apiUrl: string; apiKey: string }) {
+  const { data } = useApi<Disagreements>(`${apiUrl}/api/labels/disagreements?limit=5`, apiKey, { interval: 60_000 })
+  if (!data || data.disagreements === 0) return null
+  const label = (t: string, v: string) => (
+    <div style={{ marginTop: "8px" }}>
+      <div style={{ fontFamily: "var(--f-mono)", fontSize: "8px", color: "var(--t3)", letterSpacing: "0.16em", marginBottom: "3px" }}>{t}</div>
+      <div style={{ fontSize: "11px", color: "var(--t1)", lineHeight: 1.6, fontFamily: "var(--f-data)", whiteSpace: "pre-wrap" }}>{v}</div>
+    </div>
+  )
+  return (
+    <div className="panel" style={{ padding: "14px 16px", marginBottom: "10px" }}>
+      <div className="panel-accent"/>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
+        <span style={{ fontFamily: "var(--f-mono)", fontSize: "8px", fontWeight: 700, letterSpacing: "0.18em", color: "var(--t3)" }}>[DIS] WHERE YOU AND THE JUDGE DISAGREE</span>
+        <span style={{ fontFamily: "var(--f-mono)", fontSize: "10px", color: "var(--t2)" }}>{data.disagreements} of {data.labelled} labelled</span>
+      </div>
+      <p style={{ fontFamily: "var(--f-mono)", fontSize: "9px", color: "var(--t3)", margin: "0 0 8px", letterSpacing: "0.04em" }}>
+        Biggest gaps first. This is where to tighten the judging criteria.
+      </p>
+      {data.items.map(d => {
+        const color = d.direction === "generous" ? "var(--a0)" : "var(--r0)"
+        return (
+          <details key={d.id} style={{ borderTop: "1px solid var(--b1)", padding: "8px 0" }}>
+            <summary style={{ cursor: "pointer", display: "flex", gap: "10px", alignItems: "baseline", listStyle: "none" }}>
+              <span style={{ fontFamily: "var(--f-mono)", fontSize: "10px", fontWeight: 700, color, minWidth: "150px" }}>
+                JUDGE {d.judge_score.toFixed(1)} · YOU {d.human_score.toFixed(1)}
+              </span>
+              <span style={{ fontFamily: "var(--f-mono)", fontSize: "9px", color, minWidth: "90px" }}>
+                {d.direction === "generous" ? "too generous" : "too harsh"}{d.pass_fail_flip ? " · flips pass/fail" : ""}
+              </span>
+              <span style={{ fontSize: "11px", color: "var(--t1)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1 }}>
+                {d.input}
+              </span>
+            </summary>
+            {label("INPUT", d.input)}
+            {label("OUTPUT", d.output)}
+            {d.judge_reason ? label("WHY THE JUDGE GAVE IT", d.judge_reason)
+              : label("WHY THE JUDGE GAVE IT", "Not recorded (this trace was scored before reasons were stored).")}
+            {d.note && label("YOUR NOTE", d.note)}
+          </details>
+        )
+      })}
     </div>
   )
 })
@@ -279,6 +326,7 @@ export default function Dashboard({ projectId, apiKey, apiUrl }: AppContext) {
       </div>
 
       <JudgeTrust apiUrl={apiUrl} apiKey={apiKey}/>
+      <JudgeDisagreements apiUrl={apiUrl} apiKey={apiKey}/>
 
       {/* Chart + Alerts */}
       <div style={{ display: "grid", gridTemplateColumns: "1fr 280px", gap: "10px", marginBottom: "10px" }}>

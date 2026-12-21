@@ -70,6 +70,12 @@ const DetailPanel = memo(function DetailPanel({ span, onClose, onLabel, onRegres
             <span style={{ fontSize: "11px", color: "var(--t3)" }}>/10</span>
           </span>
         </div>
+        {span.judge_reason && (
+          <div style={{ padding: "10px 12px", marginBottom: "12px", background: "var(--raised)", border: "1px solid var(--b1)", borderRadius: "var(--r1)" }}>
+            <div style={{ fontFamily: "var(--f-mono)", fontSize: "8px", color: "var(--t3)", letterSpacing: "0.16em", marginBottom: "5px" }}>WHY THE JUDGE GAVE THIS SCORE</div>
+            <div style={{ fontSize: "11px", color: "var(--t1)", lineHeight: 1.6, fontFamily: "var(--f-data)" }}>{span.judge_reason}</div>
+          </div>
+        )}
         <div style={{ padding: "10px 12px", marginBottom: "12px", background: "var(--raised)", border: "1px solid var(--b1)", borderRadius: "var(--r1)" }}>
           <div style={{ fontFamily: "var(--f-mono)", fontSize: "9px", color: "var(--t3)", letterSpacing: "0.1em", marginBottom: "8px" }}>
             IS THIS ANSWER GOOD? YOUR LABEL TRAINS TRUST IN THE JUDGE

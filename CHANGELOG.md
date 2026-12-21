@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Added (a judge you can inspect)
+- The background judge now returns **a score and one sentence of reasoning**, stored with the span (`metadata.judge.reason`) and shown in the trace panel. Before, it returned a bare number and you could not see why a trace got 9 or 2.
+- The judge reads the **captured conversation** (earlier turns and a slice of the system prompt) when the SDK recorded it, and sees up to 2,500 characters of input and 2,000 of output (was 1,000 and 1,500).
+- **Prompt-injection hardening:** the judged text is wrapped in tags the text cannot close, and the judge is told it is data. A bare-number reply is still accepted, so providers that ignore the JSON instruction keep working.
+- `GET /api/labels/disagreements` and a **"Where you and the judge disagree"** card on the Overview page: the biggest gaps between your labels and the judge, with the judge's reason and your note. Thumbs only count when the pass/fail call flips.
+- The demo data now includes judge reasons. The worker's scoring path now has tests (it had none).
+- **Upgrade note:** the new prompt has a clearer rubric, so its scores can differ by a point or so from the old bare "rate 1-10" prompt. The regression detector compares recent scores with an earlier baseline, so right after upgrading you may see a small step in the quality chart or one early alert. It settles as the baseline fills with new-style scores.
+
+### Fixed (dashboard colours)
+- `--r0` was defined twice in `index.css`: as the red colour and as a 2px border radius. The radius won, so everything that used `var(--r0)` as a colour (low scores, error toasts, critical alerts, `.sig-r`, the "bad" markers) rendered uncoloured. The radius token is now `--rad0`.
+
 ### Added (faithful replay)
 - **Replay can reproduce your real prompt.** SDKs can now store the system prompt and recent chat history with each span (`capture_messages=True` / `captureMessages: true` / `TRACEMIND_CAPTURE_MESSAGES=true`; Python OpenAI and Anthropic wrappers and the TypeScript `wrapOpenAI`). It is off by default, respects `redact_pii`, and `mask_inputs` disables it. The server bounds and validates what it receives (`backend/core/conversation.py`). Replay sends the recorded history and system prompt to the candidate, shows the judge the earlier turns, and reports how many traces were replayed in full, partially (cut short, or tool calls/images left out) or as a single message. `tracemind replay` prints those notes. `--system` overrides the recorded prompt. Not covered yet: `tracemind.auto()`'s Anthropic/Groq patches and OpenTelemetry ingest still record only the last user message.
 ### Docs

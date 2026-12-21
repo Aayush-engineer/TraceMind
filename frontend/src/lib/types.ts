@@ -54,6 +54,7 @@ export interface Span {
   output:      string
   has_error:   boolean
   human_score?: number | null   // your label: 10 = good, 0 = bad
+  judge_reason?: string         // the judge's one-sentence reason for the score
 }
 
 export interface JudgeAgreement {
@@ -67,6 +68,30 @@ export interface JudgeAgreement {
   cohens_kappa?:        number | null
   verdict?:             "too_few_labels" | "trustworthy" | "needs_attention"
   advice?:              string
+}
+
+export interface Disagreement {
+  id:           string
+  span_id?:     string
+  trace_id:     string
+  name:         string
+  input:        string
+  output:       string
+  judge_score:  number
+  human_score:  number
+  gap:          number                      // judge minus you
+  direction:    "generous" | "harsh"        // judge compared with you
+  pass_fail_flip: boolean
+  judge_reason: string
+  note:         string
+  timestamp:    number
+}
+
+export interface Disagreements {
+  labelled:      number
+  disagreements: number
+  min_gap:       number
+  items:         Disagreement[]
 }
 
 export interface Dataset {
