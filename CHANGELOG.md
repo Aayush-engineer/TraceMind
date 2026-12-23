@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-23
+
 ### Added (a judge you can inspect)
 - The background judge now returns **a score and one sentence of reasoning**, stored with the span (`metadata.judge.reason`) and shown in the trace panel. Before, it returned a bare number and you could not see why a trace got 9 or 2.
 - The judge reads the **captured conversation** (earlier turns and a slice of the system prompt) when the SDK recorded it, and sees up to 2,500 characters of input and 2,000 of output (was 1,000 and 1,500).
