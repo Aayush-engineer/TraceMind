@@ -32,7 +32,7 @@
   --f-mono:    'Space Mono', 'Courier New', monospace;
   --f-data:    'DM Mono', 'Menlo', monospace;
 
-  --r0: 2px; --r1: 4px; --r2: 8px; --r3: 12px; --r4: 16px;
+  --rad0: 2px; --r1: 4px; --r2: 8px; --r3: 12px; --r4: 16px;
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
   --t-fast: 120ms; --t-med: 220ms; --t-slow: 400ms;
 
@@ -158,7 +158,7 @@ button { cursor: pointer; }
 .sig {
   display: inline-flex; align-items: center; gap: 4px;
   padding: 2px 8px;
-  border-radius: var(--r0);
+  border-radius: var(--rad0);
   font-family: var(--f-mono);
   font-size: 9px; font-weight: 700;
   letter-spacing: 0.1em; text-transform: uppercase;

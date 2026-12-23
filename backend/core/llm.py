@@ -23,6 +23,11 @@ MODEL_MAP: dict[str, dict[str, str]] = {
 }
 
 
+class LLMUnavailableError(RuntimeError):
+    """No judge model could answer (no key, bad key, network down, or every provider
+    is temporarily disabled). The API turns this into a 503 with a clear message."""
+
+
 class _Provider(ABC):
     name: str
 
@@ -203,15 +208,26 @@ class _ProviderChain:
         available = [p for p in all_providers if p.is_available()]
         available.sort(key=lambda p: (0 if p.name == primary else 1))
         if not available:
-            raise RuntimeError("No LLM provider configured. Set GROQ_API_KEY, OPENAI_API_KEY, or ANTHROPIC_API_KEY.")
+            raise LLMUnavailableError("No LLM provider configured. Set GROQ_API_KEY, OPENAI_API_KEY, or ANTHROPIC_API_KEY.")
         self._providers = available
         self._breakers  = {p.name: _CircuitBreaker() for p in available}
         logger.info("LLM provider chain: %s", " → ".join(p.name for p in available))
 
+    def has_provider(self, name: str) -> bool:
+        return any(p.name == name for p in self._providers)
+
     def complete(self, messages: list[dict], system: str = "", model: str = "fast",
-                max_tokens: int = 500, json_mode: bool = False) -> str:
+                max_tokens: int = 500, json_mode: bool = False,
+                provider: Optional[str] = None) -> str:
         last_error: Optional[Exception] = None
-        for provider in self._providers:
+        providers = self._providers
+        if provider is not None:
+            # Pinned provider: never fall back to another one, so a replay or
+            # comparison really measures the model that was asked for.
+            providers = [p for p in self._providers if p.name == provider]
+            if not providers:
+                raise RuntimeError(f"Provider '{provider}' is not configured (no API key set)")
+        for provider in providers:
             breaker = self._breakers[provider.name]
             if breaker.is_open:
                 continue
@@ -231,7 +247,11 @@ class _ProviderChain:
                     logger.warning("Provider %s attempt %d failed: %s", provider.name, attempt + 1, exc)
                     if attempt < self.MAX_RETRIES - 1:
                         time.sleep(0.5 * (attempt + 1))
-        raise RuntimeError(f"All LLM providers failed. Last error: {last_error}")
+        if last_error is None:
+            raise LLMUnavailableError(
+                "All LLM providers are temporarily disabled after repeated failures. "
+                "Check the API key and network, then retry in about a minute.")
+        raise LLMUnavailableError(f"All LLM providers failed. Last error: {last_error}")
 
 
 _chain: Optional[_ProviderChain] = None
@@ -244,15 +264,64 @@ def _get_chain() -> _ProviderChain:
 
 
 def chat(messages: list[dict], system: str = "", model: str = "fast",
-         max_tokens: int = 500, json_mode: bool = False) -> str:
+         max_tokens: int = 500, json_mode: bool = False,
+         provider: Optional[str] = None) -> str:
     return _get_chain().complete(messages=messages, system=system, model=model,
-                                  max_tokens=max_tokens, json_mode=json_mode)
+                                  max_tokens=max_tokens, json_mode=json_mode,
+                                  provider=provider)
+
+
+def provider_available(name: str) -> bool:
+    """True if `name` (groq / openai / anthropic) has an API key configured."""
+    try:
+        return _get_chain().has_provider(name)
+    except RuntimeError:          # no provider configured at all
+        return False
 
 
 
 _embed_model = None
 _embedding_cache: dict[str, list[float]] = {}
 _MAX_CACHE = 500
+_HASH_DIMS = 384          # same width as all-MiniLM-L6-v2, so vector stores stay compatible
+
+
+def embedding_backend() -> str:
+    """Which embedder is active.
+
+    "st"   - sentence-transformers (better semantic matching; `pip install -r backend/requirements-ml.txt`)
+    "hash" - built-in, dependency-free feature hashing: good at near-duplicate failures,
+             weaker on paraphrases. Used automatically when sentence-transformers is absent.
+    Force one with EMBED_BACKEND=st|hash.
+    """
+    forced = os.getenv("EMBED_BACKEND", "").lower()
+    if forced in ("st", "hash"):
+        return forced
+    import importlib.util
+    return "st" if importlib.util.find_spec("sentence_transformers") else "hash"
+
+
+def collection_suffix() -> str:
+    """Vector collections made by different embedders must not be mixed."""
+    return "" if embedding_backend() == "st" else "_hash"
+
+
+def _hash_embed(text: str) -> list[float]:
+    """Signed feature hashing over word unigrams + bigrams, L2-normalised."""
+    import math
+    import re
+    words = re.findall(r"\w+", text.lower())
+    feats = words + [f"{a} {b}" for a, b in zip(words, words[1:])]
+    vec = [0.0] * _HASH_DIMS
+    counts: dict[str, int] = {}
+    for f in feats:
+        counts[f] = counts.get(f, 0) + 1
+    for f, c in counts.items():
+        h = int.from_bytes(hashlib.blake2b(f.encode(), digest_size=8).digest(), "big")
+        sign = 1.0 if (h >> 63) & 1 else -1.0
+        vec[h % _HASH_DIMS] += sign * (1.0 + math.log(c))
+    norm = math.sqrt(sum(v * v for v in vec)) or 1.0
+    return [v / norm for v in vec]
 
 
 def _get_embed_model():
@@ -265,6 +334,8 @@ def _get_embed_model():
 
 
 def embed(texts: list[str]) -> list[list[float]]:
+    if embedding_backend() == "hash":
+        return [_hash_embed(t) for t in texts]
     model = _get_embed_model()
     result: list[Optional[list[float]]] = [None] * len(texts)
     to_compute: list[str] = []

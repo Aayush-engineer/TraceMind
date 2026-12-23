@@ -3,6 +3,8 @@ import time
 import uuid
 from typing import TYPE_CHECKING, Any
 
+from ..capture import conversation_meta
+
 if TYPE_CHECKING:
     from ..client import TraceMind
 
@@ -47,6 +49,7 @@ class _TracedMessages:
             {}
         )
         input_text = str(last_user.get("content", ""))[:2000]
+        convo      = conversation_meta(self._tm, messages, system)
 
         try:
             response = self._original.create(**kwargs)
@@ -81,7 +84,8 @@ class _TracedMessages:
                     "cost_usd":       cost,
                     "stop_reason":    response.stop_reason if hasattr(response, "stop_reason") else "",
                     "provider":       "anthropic",
-                    "system_prompt":  system[:200] if system else "",
+                    "system_prompt":  system[:200] if isinstance(system, str) and system else "",
+                    **convo,
                 },
                 "cost_usd":    cost,
                 "tags":        ["anthropic", model],
@@ -102,7 +106,7 @@ class _TracedMessages:
                 "error":       str(exc)[:500],
                 "duration_ms": round(duration * 1000, 2),
                 "status":      "error",
-                "metadata":    {"model": model, "provider": "anthropic"},
+                "metadata":    {"model": model, "provider": "anthropic", **convo},
                 "tags":        ["anthropic", model],
                 "timestamp":   t0,
             })

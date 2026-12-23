@@ -3,6 +3,8 @@ import time
 import uuid
 from typing import TYPE_CHECKING, Any
 
+from ..capture import conversation_meta
+
 if TYPE_CHECKING:
     from ..client import TraceMind
 
@@ -67,6 +69,7 @@ class _TracedCompletions:
         messages = kwargs.get("messages", [])
 
         input_text = _extract_input_text(messages)
+        convo      = conversation_meta(self._tm, messages)
 
         try:
             response = self._original.create(**kwargs)
@@ -102,6 +105,7 @@ class _TracedCompletions:
                     "cost_usd":       cost,
                     "finish_reason":  response.choices[0].finish_reason if response.choices else "",
                     "provider":       "openai",
+                    **convo,
                 },
                 "cost_usd":    cost,
                 "tags":        ["openai", model],
@@ -122,7 +126,7 @@ class _TracedCompletions:
                 "error":       str(exc)[:500],
                 "duration_ms": round(duration * 1000, 2),
                 "status":      "error",
-                "metadata":    {"model": model, "provider": "openai"},
+                "metadata":    {"model": model, "provider": "openai", **convo},
                 "tags":        ["openai", model],
                 "timestamp":   t0,
             })

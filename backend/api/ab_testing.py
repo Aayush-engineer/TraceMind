@@ -75,5 +75,5 @@ async def get_ab_result(test_id: str, project: Project = Depends(get_current_pro
 
 @router.get("")
 async def list_ab_tests(project: Project = Depends(get_current_project), db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(ABTestRun).where(ABTestRun.project_id == project.id).order_by(ABTestRun.created_at.desc()))
+    result = await db.execute(select(ABTestRun).where(ABTestRun.project_id == project.id, ~ABTestRun.dataset_name.like("replay:%")).order_by(ABTestRun.created_at.desc()))
     return {"tests": [{"test_id": r.id, "status": r.status, "name": r.name} for r in result.scalars().all()]}

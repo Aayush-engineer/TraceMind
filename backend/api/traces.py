@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 class SpanPayload(BaseModel):
     span_id:     str
     trace_id:    str
-    project:     str
+    project:     str       = ""      # optional: the API key decides the project
     name:        str
     input:       str       = ""
     output:      str       = ""
@@ -43,39 +43,21 @@ class BatchSpanPayload(BaseModel):
 MAX_BATCH_SPANS = 500
 
 
-@router.post("/batch", status_code=202)
-@limiter.limit("300/minute")
-async def ingest_spans(
-    request: Request,
-    payload: BatchSpanPayload,
-    project: Project      = Depends(get_current_project),
-    db:      AsyncSession = Depends(get_db)
-):
-    if not payload.spans:
-        return {"accepted": 0}
-    if len(payload.spans) > MAX_BATCH_SPANS:
-        raise HTTPException(413, f"Batch too large: max {MAX_BATCH_SPANS} spans per request")
+async def store_spans(db: AsyncSession, project: Project, items: list) -> tuple[int, int]:
+    """Insert spans for `project`, skipping span_ids we already have.
 
-    # The API key decides which project receives the data. A span naming a
-    # different project is rejected, never silently written somewhere else.
-    for span_data in payload.spans:
-        if span_data.project not in (project.name, project.id):
-            raise HTTPException(
-                403,
-                f"Span targets project '{span_data.project}' but this API key "
-                f"belongs to '{project.name}'"
-            )
-
+    Shared by the SDK endpoint (/batch) and OTLP ingest. Returns (inserted, duplicates).
+    """
     # SDK retries re-send spans; span_id is globally unique, so skip ones we
     # already have instead of failing the whole batch on the unique constraint.
-    incoming_ids = [s.span_id for s in payload.spans]
+    incoming_ids = [s.span_id for s in items]
     existing = set((await db.execute(
         select(Span.span_id).where(Span.span_id.in_(incoming_ids))
     )).scalars().all())
 
     spans_to_insert = []
     seen = set(existing)
-    for span_data in payload.spans:
+    for span_data in items:
         if span_data.span_id in seen:
             continue
         seen.add(span_data.span_id)
@@ -93,6 +75,14 @@ async def ingest_spans(
                 manual_score = None
 
         meta = span_data.metadata or {}
+        if "conversation" in meta:                       # bound and validate what the SDK sent
+            from ..core.conversation import clean_conversation
+            meta = {**meta}
+            conv = clean_conversation(meta["conversation"])
+            if conv:
+                meta["conversation"] = conv
+            else:
+                meta.pop("conversation")
         tokens_in  = int(meta.get("input_tokens")  or 0)
         tokens_out = int(meta.get("output_tokens") or 0)
         cost = 0.0
@@ -149,11 +139,39 @@ async def ingest_spans(
         })
 
     logger.info("Ingested %d spans (%d duplicates skipped) for project '%s'",
-                len(spans_to_insert), len(payload.spans) - len(spans_to_insert), project.name)
+                len(spans_to_insert), len(items) - len(spans_to_insert), project.name)
 
+    return len(spans_to_insert), len(items) - len(spans_to_insert)
+
+
+@router.post("/batch", status_code=202)
+@limiter.limit("300/minute")
+async def ingest_spans(
+    request: Request,
+    payload: BatchSpanPayload,
+    project: Project      = Depends(get_current_project),
+    db:      AsyncSession = Depends(get_db)
+):
+    if not payload.spans:
+        return {"accepted": 0}
+    if len(payload.spans) > MAX_BATCH_SPANS:
+        raise HTTPException(413, f"Batch too large: max {MAX_BATCH_SPANS} spans per request")
+
+    # The API key decides which project receives the data. A span that names a
+    # different project is rejected, never silently written somewhere else; a span
+    # that names none goes to the key's project (SDKs do not need to know the name).
+    for span_data in payload.spans:
+        if span_data.project and span_data.project not in (project.name, project.id):
+            raise HTTPException(
+                403,
+                f"Span targets project '{span_data.project}' but this API key "
+                f"belongs to '{project.name}'"
+            )
+
+    inserted, dups = await store_spans(db, project, payload.spans)
     return {
-        "accepted":  len(spans_to_insert),
-        "duplicates": len(payload.spans) - len(spans_to_insert),
+        "accepted":  inserted,
+        "duplicates": dups,
         "note": "Spans without a manual score are auto-scored by the background worker"
     }
 
@@ -230,9 +248,12 @@ async def get_project_spans(
         "spans": [
             {
                 "id":          s.id,
+                "span_id":     s.span_id,
                 "trace_id":    s.trace_id,
                 "name":        s.name,
                 "score":       s.judge_score,
+                "human_score": ((s.span_metadata or {}).get("human") or {}).get("score"),
+                "judge_reason": ((s.span_metadata or {}).get("judge") or {}).get("reason") or "",
                 "status":      s.status,
                 "duration_ms": s.duration_ms,
                 "timestamp":   s.timestamp,

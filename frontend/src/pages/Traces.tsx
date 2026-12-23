@@ -2,6 +2,8 @@
 import { useState, useMemo, useCallback, memo } from "react"
 import type { AppContext } from "../App"
 import { useApi } from "../hooks/useApi"
+import { apiFetch, apiPost, invalidateCache } from "../lib/api"
+import { useToast } from "../components/Toast"
 import type { Span } from "../lib/types"
 import { scoreColor, scoreChip } from "../lib/types"
 
@@ -28,7 +30,15 @@ const SpanRow = memo(function SpanRow({
           </div>
         </div>
       </td>
-      <td><span className={`sig ${scoreChip(span.score)}`}>{span.score !== null ? (+span.score).toFixed(1) : "—"}</span></td>
+      <td>
+        <span className={`sig ${scoreChip(span.score)}`}>{span.score !== null ? (+span.score).toFixed(1) : "—"}</span>
+        {span.human_score != null && (
+          <span title={span.human_score >= 7 ? "You labelled this good" : "You labelled this bad"}
+            style={{ marginLeft: "6px", fontFamily: "var(--f-mono)", fontSize: "10px", color: span.human_score >= 7 ? "var(--p0)" : "var(--r0)" }}>
+            {span.human_score >= 7 ? "✓" : "✗"}
+          </span>
+        )}
+      </td>
       <td style={{ fontFamily: "var(--f-mono)", fontSize: "10px" }}>{span.duration_ms.toFixed(0)}ms</td>
       <td><span className={`sig ${span.status === "success" ? "sig-p" : "sig-r"}`}>{span.status?.toUpperCase()}</span></td>
       <td style={{ fontFamily: "var(--f-mono)", fontSize: "9px", color: "var(--t3)" }}>
@@ -39,8 +49,12 @@ const SpanRow = memo(function SpanRow({
 })
 
 // ─── Detail panel — memoized ─────────────────────────────────────────────────
-const DetailPanel = memo(function DetailPanel({ span, onClose }: { span: Span; onClose: () => void }) {
+const DetailPanel = memo(function DetailPanel({ span, onClose, onLabel, onRegression }: {
+  span: Span; onClose: () => void; onLabel: (span: Span, label: "good" | "bad" | null) => void
+  onRegression: (span: Span) => void
+}) {
   const sc = scoreColor(span.score)
+  const human = span.human_score
   return (
     <div className="panel" style={{ padding: 0, height: "fit-content", position: "sticky", top: "20px" }}>
       <div className="panel-accent"/>
@@ -55,6 +69,27 @@ const DetailPanel = memo(function DetailPanel({ span, onClose }: { span: Span; o
             {span.score !== null ? (+span.score).toFixed(1) : "—"}
             <span style={{ fontSize: "11px", color: "var(--t3)" }}>/10</span>
           </span>
+        </div>
+        {span.judge_reason && (
+          <div style={{ padding: "10px 12px", marginBottom: "12px", background: "var(--raised)", border: "1px solid var(--b1)", borderRadius: "var(--r1)" }}>
+            <div style={{ fontFamily: "var(--f-mono)", fontSize: "8px", color: "var(--t3)", letterSpacing: "0.16em", marginBottom: "5px" }}>WHY THE JUDGE GAVE THIS SCORE</div>
+            <div style={{ fontSize: "11px", color: "var(--t1)", lineHeight: 1.6, fontFamily: "var(--f-data)" }}>{span.judge_reason}</div>
+          </div>
+        )}
+        <div style={{ padding: "10px 12px", marginBottom: "12px", background: "var(--raised)", border: "1px solid var(--b1)", borderRadius: "var(--r1)" }}>
+          <div style={{ fontFamily: "var(--f-mono)", fontSize: "9px", color: "var(--t3)", letterSpacing: "0.1em", marginBottom: "8px" }}>
+            IS THIS ANSWER GOOD? YOUR LABEL TRAINS TRUST IN THE JUDGE
+          </div>
+          <div style={{ display: "flex", gap: "6px" }}>
+            <button onClick={() => onLabel(span, "good")} className={`btn ${human != null && human >= 7 ? "btn-p" : "btn-ghost"}`} style={{ flex: 1, padding: "6px" }}>👍 GOOD</button>
+            <button onClick={() => onLabel(span, "bad")} className="btn btn-ghost"
+              style={{ flex: 1, padding: "6px", ...(human != null && human < 7 ? { background: "var(--rg)", color: "var(--r0)", borderColor: "var(--r0)" } : {}) }}>👎 BAD</button>
+            {human != null && <button onClick={() => onLabel(span, null)} className="btn btn-ghost" style={{ padding: "6px 10px" }} title="Remove my label">✕</button>}
+          </div>
+          <button onClick={() => onRegression(span)} className="btn btn-ghost" style={{ width: "100%", marginTop: "6px", padding: "6px" }}
+            title="Saves this input as a test case. `tracemind ci` re-runs it on every pull request.">
+            ＋ ADD TO REGRESSION SET
+          </button>
         </div>
         {[{ label: "INPUT", val: span.input || "—" }, { label: "OUTPUT", val: span.output || "—" }].map(f => (
           <div key={f.label} style={{ marginBottom: "10px" }}>
@@ -82,7 +117,9 @@ const DetailPanel = memo(function DetailPanel({ span, onClose }: { span: Span; o
 
 // ─── Main ─────────────────────────────────────────────────────────────────────
 export default function Traces({ projectId, apiKey, apiUrl }: AppContext) {
-  const [filter,   setFilter]   = useState<"all" | "failed" | "errors">("all")
+  const toast = useToast()
+  const [labels,   setLabels]   = useState<Record<string, number | null>>({})
+  const [filter,   setFilter]   = useState<"all" | "failed" | "errors" | "unlabeled">("all")
   const [selected, setSelected] = useState<Span | null>(null)
   const [search,   setSearch]   = useState("")
   const [minScore, setMinScore] = useState(0)
@@ -96,18 +133,64 @@ export default function Traces({ projectId, apiKey, apiUrl }: AppContext) {
 
   // Filtered list — only recomputed when deps change
   const spans = useMemo(() => {
-    const all = data?.spans ?? []
-    if (!search && !minScore) return all
+    const all = (data?.spans ?? []).map(s => (s.id in labels ? { ...s, human_score: labels[s.id] } : s))
     const q = search.toLowerCase()
     return all.filter(s => {
+      if (filter === "errors"    && !s.has_error) return false
+      if (filter === "unlabeled" && (s.score === null || s.human_score != null)) return false
       const ms = !q || s.input.toLowerCase().includes(q) || s.name.toLowerCase().includes(q)
       const mv = !minScore || (s.score !== null && s.score <= minScore)
       return ms && mv
     })
-  }, [data, search, minScore])
+  }, [data, search, minScore, filter, labels])
 
   const handleSelect = useCallback((s: Span | null) => setSelected(s), [])
   const handleClose  = useCallback(() => setSelected(null), [])
+
+  const handleLabel = useCallback(async (span: Span, label: "good" | "bad" | null) => {
+    const url = `${apiUrl}/api/labels/span/${span.id}`
+    try {
+      if (label === null) {
+        await apiFetch(url, apiKey, undefined, { method: "DELETE" })
+      } else {
+        const res = await apiPost<{ counts_toward_agreement?: boolean }>(url, apiKey, { label })
+        if (res.counts_toward_agreement === false) {
+          toast.show("Saved. It counts toward judge trust once the judge has scored this trace.", "info")
+        }
+      }
+      const value = label === null ? null : label === "good" ? 10 : 0
+      setLabels(prev => ({ ...prev, [span.id]: value }))
+      setSelected(cur => (cur && cur.id === span.id ? { ...cur, human_score: value } : cur))
+      invalidateCache("/api/labels")
+      invalidateCache("/api/traces")
+    } catch (e) {
+      toast.show(`Could not save label: ${e instanceof Error ? e.message : "unknown error"}`, "error")
+    }
+  }, [apiUrl, apiKey, toast])
+
+  const addToRegression = useCallback(async (body: Record<string, unknown>, empty: string) => {
+    try {
+      const res = await apiPost<{ added: number; skipped_duplicates: number; total_examples: number }>(
+        `${apiUrl}/api/datasets/from-traces`, apiKey, { name: "regression", ...body })
+      invalidateCache("/api/datasets")
+      if (res.added === 0) {
+        toast.show(res.skipped_duplicates > 0 ? "Already in the regression set." : empty, "info")
+      } else {
+        toast.show(`Added ${res.added} to the regression set (${res.total_examples} total). Run it in CI with: tracemind ci --dataset regression`, "success")
+      }
+    } catch (e) {
+      toast.show(`Could not update the regression set: ${e instanceof Error ? e.message : "unknown error"}`, "error")
+    }
+  }, [apiUrl, apiKey, toast])
+
+  const handleRegression = useCallback((span: Span) => {
+    addToRegression({ span_ids: [span.id] }, "Could not add this trace.")
+  }, [addToRegression])
+
+  const addFailures = useCallback(() => {
+    addToRegression({ human_labels: true, max_score: 5, limit: 100 },
+      "No failures found yet: label traces 👎, or wait for low judge scores.")
+  }, [addToRegression])
 
   const clearFilters = useCallback(() => { setSearch(""); setMinScore(0) }, [])
 
@@ -121,12 +204,16 @@ export default function Traces({ projectId, apiKey, apiUrl }: AppContext) {
       </div>
 
       <div style={{ display: "flex", gap: "6px", marginBottom: "10px", flexWrap: "wrap" }}>
-        {(["all", "failed", "errors"] as const).map(f => (
+        {(["all", "failed", "errors", "unlabeled"] as const).map(f => (
           <button key={f} onClick={() => setFilter(f)} className={`btn ${filter === f ? "btn-p" : "btn-ghost"}`} style={{ padding: "5px 12px" }}>
-            {f === "all" ? "ALL" : f === "failed" ? "LOW SCORE" : "ERRORS"}
+            {f === "all" ? "ALL" : f === "failed" ? "LOW SCORE" : f === "errors" ? "ERRORS" : "TO LABEL"}
           </button>
         ))}
         <div style={{ flex: 1 }}/>
+        <button onClick={addFailures} className="btn btn-ghost" style={{ padding: "5px 12px" }}
+          title="Saves every trace you labelled bad, or the judge scored 5 or lower, as test cases">
+          FAILURES → REGRESSION SET
+        </button>
         <button onClick={refetch} className="btn btn-ghost" style={{ padding: "5px 12px" }}>↻ REFRESH</button>
       </div>
 
@@ -173,7 +260,7 @@ export default function Traces({ projectId, apiKey, apiUrl }: AppContext) {
           )}
         </div>
 
-        {selected && <DetailPanel span={selected} onClose={handleClose}/>}
+        {selected && <DetailPanel span={selected} onClose={handleClose} onLabel={handleLabel} onRegression={handleRegression}/>}
       </div>
     </div>
   )

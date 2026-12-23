@@ -14,7 +14,7 @@ class TraceMindLlamaIndexObserver:
         self,
         api_key:  str,
         project:  str,
-        base_url: str = "https://tracemind.onrender.com",
+        base_url: str = None,
     ) -> None:
         from tracemind.client import TraceMind
         self._tm      = TraceMind(api_key=api_key, project=project, base_url=base_url)

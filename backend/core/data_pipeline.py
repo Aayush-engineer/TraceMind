@@ -6,15 +6,15 @@ import hashlib
 from typing import AsyncGenerator
 import chromadb
 from .config import CHROMA_DIR
-from .llm import embed as _embed_texts
+from .llm import embed as _embed_texts, collection_suffix
 
 logger = logging.getLogger(__name__)
 
 chroma = chromadb.PersistentClient(path=CHROMA_DIR)
 
-trace_collection   = chroma.get_or_create_collection("production_traces")
-failure_collection = chroma.get_or_create_collection("eval_failures")
-insight_collection = chroma.get_or_create_collection("eval_insights")
+trace_collection   = chroma.get_or_create_collection("production_traces" + collection_suffix())
+failure_collection = chroma.get_or_create_collection("eval_failures" + collection_suffix())
+insight_collection = chroma.get_or_create_collection("eval_insights" + collection_suffix())
 
 
 class TracePipeline:
@@ -173,7 +173,7 @@ class DocumentPipeline:
             all_embeddings.extend(_embed_texts([c[:2000] for c in batch]))
         logger.info(f"Embedded {len(all_embeddings)} chunks")
 
-        doc_collection = chroma.get_or_create_collection(f"docs_{project_id}")
+        doc_collection = chroma.get_or_create_collection(f"docs_{project_id}{collection_suffix()}")
         ids, docs, metas = [], [], []
         for i, (chunk, emb) in enumerate(zip(chunks, all_embeddings)):
             ids.append(f"{source}_{i}")

@@ -14,7 +14,8 @@ except ImportError:
 
 def _get_config() -> dict:
     api_key  = os.getenv("TRACEMIND_API_KEY", "")
-    base_url = os.getenv("TRACEMIND_BASE_URL", "https://tracemind.onrender.com").rstrip("/")
+    from .._config import default_base_url
+    base_url = default_base_url()
     project  = os.getenv("TRACEMIND_PROJECT", "")
     return {"api_key": api_key, "base_url": base_url, "project": project}
 
@@ -253,6 +254,135 @@ def dataset_list() -> None:
     else:
         click.echo(f"Error: {r.text[:200]}")
         sys.exit(1)
+
+
+
+@cli.command("ci")
+@click.option("--dataset", "-d", required=True, help="Dataset to run (e.g. the regression set)")
+@click.option("--cmd",  "app_cmd",  default=None, help="Command that answers: input on stdin, answer on stdout")
+@click.option("--func", "app_func", default=None, help="Python function package.module:function (str -> str)")
+@click.option("--min-pass-rate", default=0.80, show_default=True, type=float, help="Fail below this pass rate (0-1)")
+@click.option("--max-drop", default=None, type=float, help="Also fail if the pass rate falls this far below the baseline (e.g. 0.05)")
+@click.option("--baseline", is_flag=True, help="Save this run as the baseline (use on your main branch)")
+@click.option("--criteria", "-c", default="accurate,helpful", show_default=True, help="Comma-separated judge criteria")
+@click.option("--app-timeout", default=60.0, show_default=True, type=float, help="Seconds per example for --cmd")
+@click.option("--workers", default=4, show_default=True, type=int, help="Examples answered in parallel")
+@click.option("--timeout", default=600.0, show_default=True, type=float, help="Seconds to wait for judging")
+@click.option("--git-commit", default=lambda: os.getenv("GITHUB_SHA", ""), help="Commit to record (default $GITHUB_SHA)")
+@click.option("--json-out", default=None, help="Write the result as JSON to this file")
+def ci(dataset, app_cmd, app_func, min_pass_rate, max_drop, baseline, criteria,
+       app_timeout, workers, timeout, git_commit, json_out) -> None:
+    """Run your app on a dataset in CI and fail the build if quality drops.
+
+    Exit 0 = passed, 1 = quality gate failed, 2 = the check could not run.
+    """
+    from .. import ci as gate
+
+    if bool(app_cmd) == bool(app_func):
+        click.echo("Error: give exactly one of --cmd or --func", err=True)
+        sys.exit(gate.EXIT_INFRA)
+    cfg = _get_config()
+    try:
+        app = gate.command_app(app_cmd, app_timeout) if app_cmd else gate.load_func(app_func)
+        with _client(cfg) as client:
+            res = gate.run_gate(
+                client, dataset, app,
+                criteria=[c.strip() for c in criteria.split(",") if c.strip()],
+                min_pass_rate=min_pass_rate, max_drop=max_drop, baseline=baseline,
+                git_commit=git_commit, workers=workers, poll_timeout=timeout,
+                log=lambda m: click.echo(m),
+            )
+    except gate.GateInfraError as exc:
+        click.echo(f"Could not run the quality gate: {exc}", err=True)
+        sys.exit(gate.EXIT_INFRA)
+    except httpx.HTTPError as exc:
+        click.echo(f"Could not reach TraceMind at {cfg['base_url']}: {exc}", err=True)
+        sys.exit(gate.EXIT_INFRA)
+
+    md = gate.render_markdown(res)
+    click.echo("\n" + md)
+    summary = os.getenv("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as fh:
+            fh.write(md)
+    if json_out:
+        with open(json_out, "w", encoding="utf-8") as fh:
+            json.dump(res.as_dict(), fh, indent=2)
+    sys.exit(gate.EXIT_OK if res.passed else gate.EXIT_QUALITY)
+
+
+
+@cli.command("replay")
+@click.option("--model", "-m", required=True, help="Candidate as provider/model, e.g. groq/openai/gpt-oss-20b")
+@click.option("--samples", "-n", default=30, show_default=True, type=int, help="Production traces to replay (max 50)")
+@click.option("--hours", default=168, show_default=True, type=int, help="Sample from the last N hours")
+@click.option("--span-name", default=None, help="Only replay spans with this name")
+@click.option("--system", default="", help="System prompt to use for every trace (overrides one recorded by the SDK)")
+@click.option("--fail-if-worse", is_flag=True, help="Exit 1 when the candidate is clearly worse")
+@click.option("--timeout", default=900.0, show_default=True, type=float, help="Seconds to wait")
+def replay(model, samples, hours, span_name, system, fail_if_worse, timeout) -> None:
+    """Replay real production traces on another model: is it safe to switch?
+
+    The server answers each sampled input with the candidate, has the judge score
+    the old and the new answer, and reports the quality change, cost and the examples
+    that got worse. The server needs an API key for the candidate's provider.
+    """
+    import time as _time
+
+    cfg = _get_config()
+    body = {"model": model, "samples": samples, "since_hours": hours, "system": system}
+    if span_name:
+        body["span_name"] = span_name
+    try:
+        with _client(cfg) as client:
+            r = client.post("/api/replay/run", json=body)
+            if r.status_code >= 400:
+                click.echo(f"Error: {r.json().get('detail', r.text)}", err=True)
+                sys.exit(2)
+            rid, total = r.json()["replay_id"], r.json()["total"]
+            click.echo(f"Replaying {total} traces on {model} ...")
+            deadline, last = _time.time() + timeout, -1
+            while _time.time() < deadline:
+                d = client.get(f"/api/replay/{rid}").json()
+                done = (d.get("progress") or {}).get("done")
+                if done is not None and done != last:
+                    click.echo(f"  {done}/{total}")
+                    last = done
+                if d["status"] == "completed":
+                    break
+                if d["status"] == "failed":
+                    click.echo(f"Replay failed: {d.get('error')}", err=True)
+                    sys.exit(2)
+                _time.sleep(3)
+            else:
+                click.echo("Timed out waiting for the replay", err=True)
+                sys.exit(2)
+    except httpx.HTTPError as exc:
+        click.echo(f"Could not reach TraceMind at {cfg['base_url']}: {exc}", err=True)
+        sys.exit(2)
+
+    rep = d["report"]
+    s, c, v = rep["summary"], rep["cost"], rep["verdict"]
+    click.echo(f"\n{v['text']}\n")
+    click.echo(f"  Score      {s['avg_orig']:.1f} -> {s['avg_cand']:.1f} / 10   ({s['better']} better, {s['same']} same, {s['worse']} worse)")
+    click.echo(f"  Pass rate  {s['pass_rate_orig']:.0%} -> {s['pass_rate_cand']:.0%}")
+    if c.get("candidate_per_1k") is not None:
+        was = f"${c['original_per_1k']:.2f}" if c.get("original_per_1k") is not None else "unknown"
+        click.echo(f"  Cost/1k    {was} -> ${c['candidate_per_1k']:.2f} (estimate)")
+    else:
+        click.echo("  Cost/1k    unknown (no price for this model; set MODEL_PRICES_JSON)")
+    lat = rep["latency_ms"]
+    if lat.get("original_avg") and lat.get("candidate_avg"):
+        click.echo(f"  Latency    {lat['original_avg']:.0f}ms -> {lat['candidate_avg']:.0f}ms")
+    if rep.get("errors"):
+        click.echo(f"  {rep['errors']} trace(s) could not be replayed: {rep.get('first_error')}")
+    for note in rep.get("notes", [])[:3]:          # how faithful the replay was: read this before trusting it
+        click.echo(f"  Note: {note}")
+    for w in rep["worst"][:3]:
+        click.echo(f"\n  Worse ({w['orig']:.0f} -> {w['cand']:.0f}): {w['input'][:100]!r}")
+        click.echo(f"    before: {w['original_output'][:100]!r}")
+        click.echo(f"    after:  {w['candidate_output'][:100]!r}")
+    sys.exit(1 if fail_if_worse and v["status"] == "worse" else 0)
 
 
 @cli.group()

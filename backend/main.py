@@ -17,8 +17,12 @@ from .worker.eval_worker import EvalWorker
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from .core.limiter import limiter, rate_limit_exceeded_handler
+from .core.llm import LLMUnavailableError
+from fastapi.responses import JSONResponse
 from .api import hallucination
-from .api import ab_testing
+from .api import ab_testing, replay
+from .api import otlp
+from .api import labels
 
 
 logging.basicConfig(
@@ -98,6 +102,19 @@ app.add_middleware(RequestLoggingMiddleware)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
 
+
+@app.exception_handler(LLMUnavailableError)
+async def llm_unavailable_handler(request, exc: LLMUnavailableError):
+    """A judge-model problem is not a server bug: say what to check instead of a bare 500."""
+    logger.warning("LLM unavailable on %s %s: %s", request.method, request.url.path, exc)
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "The judge model is unreachable or rejected the request. "
+                           "Check your LLM API key (GROQ_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY) "
+                           "and network access, then retry."},
+    )
+
+
 origins = [
     "http://localhost:3000",
     "http://localhost:5173",
@@ -117,6 +134,11 @@ app.add_middleware(
 )
 
 app.include_router(traces.router,   prefix="/api/traces",   tags=["traces"])
+# OTLP/HTTP ingest: exporters append /v1/traces to OTEL_EXPORTER_OTLP_ENDPOINT, so
+# both http://host:8000 and http://host:8000/api/otlp work as the endpoint.
+app.include_router(otlp.router,                              tags=["otlp"])
+app.include_router(labels.router,   prefix="/api/labels",   tags=["labels"])
+app.include_router(otlp.router,     prefix="/api/otlp",     tags=["otlp"], include_in_schema=False)
 app.include_router(evals.router,    prefix="/api/evals",    tags=["evals"])
 app.include_router(datasets.router, prefix="/api/datasets", tags=["datasets"])
 app.include_router(projects.router, prefix="/api/projects", tags=["projects"])
@@ -126,6 +148,7 @@ app.include_router(agent.router,    prefix="/api/agent",    tags=["agent"])
 app.include_router(prompts.router)
 app.include_router(hallucination.router, prefix="/api/hallucination", tags=["hallucination"])
 app.include_router(ab_testing.router, prefix="/api/ab", tags=["ab-testing"])
+app.include_router(replay.router,     prefix="/api/replay", tags=["replay"])
 app.include_router(templates_router, prefix="/api")
 app.include_router(admin_router,     prefix="/api")
 

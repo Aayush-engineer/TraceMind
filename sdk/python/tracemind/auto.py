@@ -361,7 +361,7 @@ def _enable_dev_mode(tm, threshold: float) -> None:
 
 
 def auto(
-    base_url:  str   = "https://tracemind.onrender.com",
+    base_url:  str   = None,
     dev_mode:  Optional[bool] = None,
     threshold: float = 7.0,
 ):
@@ -370,6 +370,8 @@ def auto(
     except ImportError:
         return _NoOpTraceMind()
 
+    from ._config import default_base_url
+    base_url = (base_url or default_base_url()).rstrip("/")
     project_name = _detect_project_name()
 
     api_key, project_id = _load_or_create_api_key(project_name, base_url)

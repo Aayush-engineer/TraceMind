@@ -5,8 +5,8 @@ import {
   Tooltip, ResponsiveContainer, ReferenceLine
 } from "recharts"
 import type { AppContext } from "../App"
-import { useApis } from "../hooks/useApi"
-import type { Stats, MetricPoint, Alert, EvalRun, EvalResult } from "../lib/types"
+import { useApi, useApis } from "../hooks/useApi"
+import type { Stats, MetricPoint, Alert, EvalRun, EvalResult, JudgeAgreement, Disagreements } from "../lib/types"
 import { scoreColor } from "../lib/types"
 
 // ─── Sub-components memoized to prevent cascade re-renders ───────────────────
@@ -90,6 +90,102 @@ const RunItem = memo(function RunItem({ run }: { run: EvalRun }) {
       <span className={`sig ${run.status === "completed" ? "sig-p" : run.status === "running" ? "sig-c" : "sig-r"}`}>
         {run.status?.toUpperCase()}
       </span>
+    </div>
+  )
+})
+
+
+// ─── Judge trust: does the AI judge agree with your own labels? ──────────────
+const LABELS_NEEDED = 30
+
+const JudgeTrust = memo(function JudgeTrust({ apiUrl, apiKey }: { apiUrl: string; apiKey: string }) {
+  const { data } = useApi<JudgeAgreement>(`${apiUrl}/api/labels/judge-agreement`, apiKey, { interval: 60_000 })
+  const n       = data?.n ?? 0
+  const verdict = data?.verdict
+  const color   = verdict === "trustworthy" ? "var(--p0)" : verdict === "needs_attention" ? "var(--r0)" : "var(--a0)"
+  const title   = n === 0 ? "No labels yet"
+    : verdict === "trustworthy" ? "Judge agrees with you"
+    : verdict === "needs_attention" ? "Judge and you disagree"
+    : `${n} of ${LABELS_NEEDED} labels`
+  const bias = data?.judge_bias
+  const stat = (l: string, v: string) => (
+    <div style={{ background: "var(--base)", border: "1px solid var(--b1)", borderRadius: "var(--r1)", padding: "8px 10px" }}>
+      <p style={{ fontFamily: "var(--f-mono)", fontSize: "7px", color: "var(--t3)", margin: "0 0 3px", letterSpacing: "0.16em" }}>{l}</p>
+      <p style={{ fontFamily: "var(--f-mono)", fontSize: "12px", color: "var(--t0)", margin: 0 }}>{v}</p>
+    </div>
+  )
+  return (
+    <div className="panel" style={{ padding: "14px 16px", marginBottom: "10px" }}>
+      <div className="panel-accent"/>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "10px" }}>
+        <span style={{ fontFamily: "var(--f-mono)", fontSize: "8px", fontWeight: 700, letterSpacing: "0.18em", color: "var(--t3)" }}>[JDG] JUDGE TRUST</span>
+        <span style={{ fontFamily: "var(--f-mono)", fontSize: "11px", fontWeight: 700, color }}>{title}</span>
+      </div>
+      {n < LABELS_NEEDED && (
+        <div style={{ height: "5px", background: "var(--raised)", borderRadius: "2px", overflow: "hidden", marginBottom: "10px" }}>
+          <div style={{ height: "100%", width: `${Math.min(100, (n / LABELS_NEEDED) * 100)}%`, background: color }}/>
+        </div>
+      )}
+      {n >= 2 && (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: "6px", marginBottom: "10px" }}>
+          {stat("AGREEMENT (KAPPA)", data?.cohens_kappa != null ? data.cohens_kappa.toFixed(2) : "—")}
+          {stat("PASS/FAIL MATCH", data?.pass_fail_agreement != null ? `${Math.round(data.pass_fail_agreement * 100)}%` : "—")}
+          {stat("AVG ERROR", data?.mean_abs_error != null ? `${data.mean_abs_error.toFixed(1)} pts` : "—")}
+          {stat("JUDGE BIAS", bias != null ? `${bias > 0 ? "+" : ""}${bias.toFixed(1)} ${bias > 0.5 ? "(generous)" : bias < -0.5 ? "(harsh)" : ""}` : "—")}
+        </div>
+      )}
+      <p style={{ fontFamily: "var(--f-mono)", fontSize: "9px", color: "var(--t3)", margin: 0, letterSpacing: "0.04em" }}>
+        {n === 0
+          ? "Open Traces, pick a trace and click 👍 or 👎. About 30 labels show whether you can trust the automatic scores."
+          : data?.advice}
+      </p>
+    </div>
+  )
+})
+
+// ─── Where the judge and you disagree: what the judge gets wrong ────────────
+const JudgeDisagreements = memo(function JudgeDisagreements({ apiUrl, apiKey }: { apiUrl: string; apiKey: string }) {
+  const { data } = useApi<Disagreements>(`${apiUrl}/api/labels/disagreements?limit=5`, apiKey, { interval: 60_000 })
+  if (!data || data.disagreements === 0) return null
+  const label = (t: string, v: string) => (
+    <div style={{ marginTop: "8px" }}>
+      <div style={{ fontFamily: "var(--f-mono)", fontSize: "8px", color: "var(--t3)", letterSpacing: "0.16em", marginBottom: "3px" }}>{t}</div>
+      <div style={{ fontSize: "11px", color: "var(--t1)", lineHeight: 1.6, fontFamily: "var(--f-data)", whiteSpace: "pre-wrap" }}>{v}</div>
+    </div>
+  )
+  return (
+    <div className="panel" style={{ padding: "14px 16px", marginBottom: "10px" }}>
+      <div className="panel-accent"/>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
+        <span style={{ fontFamily: "var(--f-mono)", fontSize: "8px", fontWeight: 700, letterSpacing: "0.18em", color: "var(--t3)" }}>[DIS] WHERE YOU AND THE JUDGE DISAGREE</span>
+        <span style={{ fontFamily: "var(--f-mono)", fontSize: "10px", color: "var(--t2)" }}>{data.disagreements} of {data.labelled} labelled</span>
+      </div>
+      <p style={{ fontFamily: "var(--f-mono)", fontSize: "9px", color: "var(--t3)", margin: "0 0 8px", letterSpacing: "0.04em" }}>
+        Biggest gaps first. This is where to tighten the judging criteria.
+      </p>
+      {data.items.map(d => {
+        const color = d.direction === "generous" ? "var(--a0)" : "var(--r0)"
+        return (
+          <details key={d.id} style={{ borderTop: "1px solid var(--b1)", padding: "8px 0" }}>
+            <summary style={{ cursor: "pointer", display: "flex", gap: "10px", alignItems: "baseline", listStyle: "none" }}>
+              <span style={{ fontFamily: "var(--f-mono)", fontSize: "10px", fontWeight: 700, color, minWidth: "150px" }}>
+                JUDGE {d.judge_score.toFixed(1)} · YOU {d.human_score.toFixed(1)}
+              </span>
+              <span style={{ fontFamily: "var(--f-mono)", fontSize: "9px", color, minWidth: "90px" }}>
+                {d.direction === "generous" ? "too generous" : "too harsh"}{d.pass_fail_flip ? " · flips pass/fail" : ""}
+              </span>
+              <span style={{ fontSize: "11px", color: "var(--t1)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1 }}>
+                {d.input}
+              </span>
+            </summary>
+            {label("INPUT", d.input)}
+            {label("OUTPUT", d.output)}
+            {d.judge_reason ? label("WHY THE JUDGE GAVE IT", d.judge_reason)
+              : label("WHY THE JUDGE GAVE IT", "Not recorded (this trace was scored before reasons were stored).")}
+            {d.note && label("YOUR NOTE", d.note)}
+          </details>
+        )
+      })}
     </div>
   )
 })
@@ -228,6 +324,9 @@ export default function Dashboard({ projectId, apiKey, apiUrl }: AppContext) {
       <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: "10px", marginBottom: "14px" }}>
         {statCards.map(c => <StatCard key={c.code} {...c}/>)}
       </div>
+
+      <JudgeTrust apiUrl={apiUrl} apiKey={apiKey}/>
+      <JudgeDisagreements apiUrl={apiUrl} apiKey={apiKey}/>
 
       {/* Chart + Alerts */}
       <div style={{ display: "grid", gridTemplateColumns: "1fr 280px", gap: "10px", marginBottom: "10px" }}>

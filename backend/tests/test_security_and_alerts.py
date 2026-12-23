@@ -299,3 +299,17 @@ def test_sdk_trace_stream_works():
     with c.trace_stream("s") as st:
         st.set_input("q"); st.add_chunk("he"); st.add_chunk("llo")
     assert c._buffer and c._buffer[-1]["output"] == "hello"
+
+
+def test_span_without_project_goes_to_the_keys_project_but_other_names_are_rejected(client):
+    import time, uuid
+    d = client.post("/api/projects", json={"name": f"np-{uuid.uuid4().hex[:6]}"}).json()
+    h = {"Authorization": f"Bearer {d['api_key']}"}
+    span = lambda **kw: {"span_id": uuid.uuid4().hex, "trace_id": "t", "name": "n", "input": "i",
+                         "output": "o", "timestamp": time.time(), **kw}
+    r = client.post("/api/traces/batch", headers=h, json={"spans": [span()]})
+    assert r.status_code == 202 and r.json()["accepted"] == 1
+    r = client.post("/api/traces/batch", headers=h, json={"spans": [span(project="someone-elses")]})
+    assert r.status_code == 403
+    rows = client.get(f"/api/traces/project/{d['id']}", headers=h).json()["spans"]
+    assert len(rows) == 1

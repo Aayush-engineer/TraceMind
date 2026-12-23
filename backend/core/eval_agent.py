@@ -8,14 +8,14 @@ import chromadb
 from ..db.database import get_sync_db
 from ..db.models   import (Dataset, DatasetExample, Span,
                             Project, Alert, AgentEpisode)
-from .llm import chat, embed, MODEL_MAP
+from .llm import chat, embed, MODEL_MAP, collection_suffix
 
 logger = logging.getLogger(__name__)
 
 from .config import CHROMA_DIR
 chroma = chromadb.PersistentClient(path=CHROMA_DIR)
-failure_collection = chroma.get_or_create_collection("eval_failures")
-pattern_collection = chroma.get_or_create_collection("failure_patterns")
+failure_collection = chroma.get_or_create_collection("eval_failures" + collection_suffix())
+pattern_collection = chroma.get_or_create_collection("failure_patterns" + collection_suffix())
 
 
 EVAL_AGENT_TOOLS = [

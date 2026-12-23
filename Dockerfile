@@ -3,15 +3,18 @@ WORKDIR /build
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential curl \
     && rm -rf /var/lib/apt/lists/*
-COPY backend/requirements.txt .
+COPY backend/requirements.txt backend/requirements-ml.txt ./
 RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 
-# Point PYTHONPATH at the packages we just installed into /install, so
-# this step can actually import them (they aren't on the default path).
+# Optional heavy embeddings: docker build --build-arg WITH_ML=true .
+# The default image is small and uses the built-in hashing embedder.
+ARG WITH_ML=false
 ENV PYTHONPATH=/install/lib/python3.11/site-packages
-RUN python -c "\
-from sentence_transformers import SentenceTransformer; \
-SentenceTransformer('all-MiniLM-L6-v2')"
+RUN mkdir -p /root/.cache/huggingface \
+    && if [ "$WITH_ML" = "true" ]; then \
+         pip install --no-cache-dir --prefix=/install -r requirements-ml.txt \
+         && python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')"; \
+       fi
 
 FROM python:3.11-slim AS runtime
 RUN useradd -m -u 1000 tracemind
@@ -25,8 +28,8 @@ RUN mkdir -p /app/data /app/chroma_db \
 
 USER tracemind
 
-# Force offline mode for the embedding model - it's baked into the image
-# via the cache copy above, so no network call should ever be needed.
+# With WITH_ML=true the embedding model is baked into the image, so no
+# network call is needed at runtime.
 ENV HF_HUB_OFFLINE=1
 ENV TRANSFORMERS_OFFLINE=1
 

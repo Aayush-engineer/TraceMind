@@ -141,15 +141,18 @@ class EvalWorker:
 
         for span in spans:
             try:
-                score = await self._score_span(span.input, span.output)
-                if score is None:
+                judged = await self._score_span(span.input, span.output,
+                                                (span.span_metadata or {}).get("conversation"))
+                if judged is None:
                     logger.warning(
                         "Span %s: judge returned unparseable response, "
                         "marking as unscorable (score=-1) to stop retry loop",
                         span.id,
                     )
-                    score = -1.0
-                await loop.run_in_executor(None, self._save_score, span.id, score)
+                    score, reason = -1.0, ""
+                else:
+                    score, reason = judged
+                await loop.run_in_executor(None, self._save_score, span.id, score, reason)
                 self._score_failures.pop(span.id, None)
             except Exception:
                 # Provider outage etc. Retry on later ticks, but give up after
@@ -162,33 +165,31 @@ class EvalWorker:
                     self._score_failures.pop(span.id, None)
         return len(spans)
 
-    async def _score_span(self, input_text: str, output: str) -> Optional[float]:
+    async def _score_span(self, input_text: str, output: str,
+                          conversation: Optional[dict] = None) -> Optional[tuple]:
+        """(score 1-10, one-sentence reason) from the judge, or None if the reply has no score."""
         from ..core.llm import chat
+        from ..core.span_judge import build_judge_prompt, parse_judgement
         loop = asyncio.get_running_loop()
+        system, user = build_judge_prompt(input_text, output, conversation)
 
-        def _call() -> Optional[float]:
-            result = chat(
-                messages = [{"role": "user", "content":
-                    f"Input: {input_text[:1000]}\nOutput: {output[:1500]}\n"
-                    f"Rate the quality of this AI response from 1-10. "
-                    f"Return ONLY a single number."}],
-                system     = "You rate AI response quality. Return ONLY a number 1-10.",
-                model      = "fast",
-                max_tokens = 20
-            )
-            match = re.search(r"\d+(\.\d+)?", result or "")
-            if not match:
-                return None
-            return min(10.0, max(1.0, float(match.group())))
+        def _call() -> Optional[tuple]:
+            result = chat(messages=[{"role": "user", "content": user}], system=system,
+                          model="fast", max_tokens=150)
+            return parse_judgement(result)
 
         return await loop.run_in_executor(None, _call)
 
-    def _save_score(self, span_id: str, score: float):
+    def _save_score(self, span_id: str, score: float, reason: str = ""):
         db = get_sync_db()
         try:
             span = db.query(Span).filter_by(id=span_id).first()
             if span:
                 span.judge_score = score
+                if reason:
+                    # Reassign a copy so SQLAlchemy sees the JSON change. The span is re-read
+                    # here, so a label a person added since scoring started is kept.
+                    span.span_metadata = {**(span.span_metadata or {}), "judge": {"reason": reason}}
                 db.commit()
         finally:
             db.close()

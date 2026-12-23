@@ -26,6 +26,7 @@ assignees: ''
 
 - TraceMind version: 
 - Python version: 
+- Node version (dashboard or JS SDK issues): 
 - How deployed: Docker / Local / Render
 - OS: 
 
@@ -37,6 +38,6 @@ assignees: ''
 paste logs here
 ```
 
-## Verification
+## Checks
 
-<!-- Have you run verify_all.py? What did it show? -->
+<!-- Optional: did `bash scripts/doctor.sh` pass on your machine? Paste any FAIL lines. -->

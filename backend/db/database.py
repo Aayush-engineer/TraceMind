@@ -5,7 +5,7 @@ from dotenv import load_dotenv
 _env_path = Path(__file__).parent.parent.parent / ".env"
 load_dotenv(_env_path)
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import sessionmaker, Session
 from sqlalchemy.ext.asyncio import (
     create_async_engine, AsyncSession, async_sessionmaker
@@ -101,6 +101,21 @@ else:
         echo=False,
         connect_args={"ssl": "require"} if _needs_ssl(DATABASE_URL) else {},
     )
+
+def _sqlite_pragmas(dbapi_conn, _record) -> None:
+    """The API, the background worker and eval runs all write to one SQLite file.
+    Without WAL and a busy timeout they fail with "database is locked" as soon as
+    two of them overlap (for example `tracemind ci` while the worker is scoring)."""
+    cur = dbapi_conn.cursor()
+    cur.execute("PRAGMA journal_mode=WAL")
+    cur.execute("PRAGMA busy_timeout=30000")
+    cur.execute("PRAGMA synchronous=NORMAL")
+    cur.close()
+
+
+if _is_sqlite:
+    event.listen(sync_engine, "connect", _sqlite_pragmas)
+    event.listen(async_engine.sync_engine, "connect", _sqlite_pragmas)
 
 AsyncSessionLocal = async_sessionmaker(
     bind           = async_engine,
